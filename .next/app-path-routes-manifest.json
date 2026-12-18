@@ -1,0 +1,11 @@
+{
+  "/_not-found/page": "/_not-found",
+  "/manifest.webmanifest/route": "/manifest.webmanifest",
+  "/api/health/route": "/api/health",
+  "/api/messages/ack/route": "/api/messages/ack",
+  "/api/cleanup/route": "/api/cleanup",
+  "/api/push/config/route": "/api/push/config",
+  "/api/push/subscribe/route": "/api/push/subscribe",
+  "/api/messages/route": "/api/messages",
+  "/page": "/"
+}

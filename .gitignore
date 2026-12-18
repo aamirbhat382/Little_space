@@ -1,2 +1,4 @@
 .env
+.env.local
+.local-queue
 node_modules

@@ -1,12 +1,19 @@
-
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+const roomKeyCache = new Map<string, Promise<CryptoKey>>();
+const mailboxTokenCache = new Map<string, Promise<string>>();
 
 // Fix TypeScript Uint8Array / BufferSource compatibility
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
+}
+
+export function clearCryptoCache(): void {
+  roomKeyCache.clear();
+  mailboxTokenCache.clear();
 }
 
 export function randomCode(): string {
@@ -16,7 +23,10 @@ export function randomCode(): string {
 
 export function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
-  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
 
   return btoa(binary)
     .replace(/\+/g, "-")
@@ -34,26 +44,37 @@ export function fromBase64Url(value: string): Uint8Array {
 }
 
 async function deriveRoomKey(code: string): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey(
-    "raw",
-    asArrayBuffer(enc.encode(code)),
-    "PBKDF2",
-    false,
-    ["deriveKey"]
-  );
+  const cached = roomKeyCache.get(code);
+  if (cached) return cached;
 
-  return crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt: asArrayBuffer(enc.encode("little-space-room-v1")),
-      iterations: 310000,
-      hash: "SHA-256",
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  const promise = (async () => {
+    const material = await crypto.subtle.importKey(
+      "raw",
+      asArrayBuffer(enc.encode(code)),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    return crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: asArrayBuffer(enc.encode("little-space-room-v1")),
+        iterations: 310000,
+        hash: "SHA-256",
+      },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  })().catch((err) => {
+    roomKeyCache.delete(code);
+    throw err;
+  });
+
+  roomKeyCache.set(code, promise);
+  return promise;
 }
 
 export async function encryptMessage(
@@ -177,23 +198,33 @@ export async function mailboxToken(
   code: string,
   recipient: "A" | "B"
 ): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    asArrayBuffer(enc.encode(code)),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
+  const cacheKey = `${recipient}:${code}`;
+  const cached = mailboxTokenCache.get(cacheKey);
+  if (cached) return cached;
 
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    asArrayBuffer(
-      enc.encode(`little-space-mailbox-${recipient}-v1`)
-    )
-  );
+  const promise = (async () => {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      asArrayBuffer(enc.encode(code)),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
 
-  return toBase64Url(new Uint8Array(signature));
+    const signature = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      asArrayBuffer(enc.encode(`little-space-mailbox-${recipient}-v1`))
+    );
+
+    return toBase64Url(new Uint8Array(signature));
+  })().catch((err) => {
+    mailboxTokenCache.delete(cacheKey);
+    throw err;
+  });
+
+  mailboxTokenCache.set(cacheKey, promise);
+  return promise;
 }
 
 export async function roomFingerprint(code: string): Promise<string> {
