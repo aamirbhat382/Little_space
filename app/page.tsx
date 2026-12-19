@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,7 @@ import {
   BookOpen,
   ChevronRight,
   Copy,
+  Download,
   Heart,
   KeyRound,
   LockKeyhole,
@@ -38,6 +40,7 @@ import { DecoyNotes } from "@/components/DecoyNotes";
 import { FakeAiChat } from "@/components/FakeAiChat";
 import { MessageBubble } from "@/components/MessageBubble";
 import { PinPad } from "@/components/PinPad";
+import { CHAT_THEMES, getChatTheme } from "@/lib/chat-themes";
 import {
   clearCryptoCache,
   decryptMessage,
@@ -63,6 +66,7 @@ import {
   loadPartnerName,
   loadRoomPrefs,
   loadThemeDark,
+  removeEncryptedMediaLocal,
   saveDecoyNotes,
   saveDisguiseConfig,
   saveGestureVaultPayload,
@@ -82,13 +86,17 @@ import {
   createSpaceOnServer,
   decryptEncryptedRow,
   deleteMessageOnServer,
+  downloadEncryptedImage,
   fetchCallSignals,
   fetchPushConfig,
   fetchRoomMessages,
   fetchRoomStatus,
   joinSpaceOnServer,
   markMessagesStatus,
+  pruneServerMessages,
   sendCallSignal,
+  sendDeleteEvent,
+  sendEditEvent,
   sendEncryptedMessage,
   sendReaction,
   setRoomSealOnServer,
@@ -106,6 +114,7 @@ import type {
   DecoyNote,
   DisguiseConfig,
   LocalProfile,
+  MediaAttachment,
   ReplyRef,
   RoomPrefs,
   SecretData,
@@ -147,6 +156,8 @@ function formatDuration(sec?: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+const MESSAGE_PAGE_SIZE = 30;
+
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("home");
   const [vault, setVaultState] = useState<Vault | null>(null);
@@ -161,8 +172,13 @@ export default function Home() {
   const [mode, setMode] = useState<"create" | "join">("create");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [visibleCount, setVisibleCount] = useState(MESSAGE_PAGE_SIZE);
   const [replyingTo, setReplyingTo] = useState<ReplyRef | null>(null);
-  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    mime?: string;
+  } | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
 
   const [online, setOnline] = useState(false);
@@ -202,6 +218,7 @@ export default function Home() {
   const [prefs, setPrefs] = useState<RoomPrefs>({
     notificationsEnabled: false,
     autoLockOnHide: true,
+    chatTheme: "warm-paper",
   });
   const [notifPermission, setNotifPermission] = useState<
     NotificationPermission | "unsupported"
@@ -227,6 +244,12 @@ export default function Home() {
   const retryingIdsRef = useRef<Set<string>>(new Set());
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const pollCountRef = useRef(0);
+  const loadingOlderRef = useRef(false);
+  const pendingScrollRestoreRef = useRef<{
+    prevHeight: number;
+    prevTop: number;
+  } | null>(null);
   const errorStreakRef = useRef(0);
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -521,7 +544,7 @@ export default function Home() {
     }
   }, [broadcastEvent, commitMessages]);
 
-  const refreshMessages = useCallback(async () => {
+  const refreshMessages = useCallback(async (manual = false) => {
     const activeSecret = secretRef.current;
     const activeProfile = profileRef.current;
     if (!activeSecret || !activeProfile) return;
@@ -532,17 +555,51 @@ export default function Home() {
     }
 
     refreshInFlightRef.current = true;
-    setSyncing(true);
+    const knownMap = new Map(messagesRef.current.map((m) => [m.id, m]));
+    const currentPoll = pollCountRef.current++;
+    const shouldFullSync =
+      manual || knownMap.size === 0 || currentPoll % 6 === 0;
+
+    let maxCreatedAt = 0;
+    let minPendingAt = Infinity;
+    for (const m of knownMap.values()) {
+      if (m.createdAt > maxCreatedAt) maxCreatedAt = m.createdAt;
+      if (
+        (m.status === "sent" || m.status === "delivered") &&
+        m.createdAt < minPendingAt
+      ) {
+        minPendingAt = m.createdAt;
+      }
+    }
+
+    let afterMs = 0;
+    if (!shouldFullSync) {
+      const baseline = Number.isFinite(minPendingAt)
+        ? Math.min(minPendingAt, maxCreatedAt)
+        : maxCreatedAt;
+      if (baseline > 45_000) {
+        afterMs = baseline - 45_000;
+      }
+    }
+
+    if (manual || knownMap.size === 0) {
+      setSyncing(true);
+    }
 
     try {
-      const knownMap = new Map(messagesRef.current.map((m) => [m.id, m]));
-      const { messages: serverMsgs, partnerName: discoveredName } =
-        await fetchRoomMessages(
-          activeSecret.code,
-          activeProfile.role,
-          0,
-          knownMap
-        );
+      const {
+        messages: serverMsgs,
+        reactions,
+        edits,
+        deletes,
+        ackedControlIds,
+        partnerName: discoveredName,
+      } = await fetchRoomMessages(
+        activeSecret.code,
+        activeProfile.role,
+        afterMs,
+        knownMap
+      );
 
       setOnline(true);
       errorStreakRef.current = 0;
@@ -553,10 +610,11 @@ export default function Home() {
       }
 
       const currentMap = new Map(knownMap);
-      const serverIds = new Set(serverMsgs.map((s) => s.id));
+      const deletedTargetSet = new Set(deletes.map((d) => d.targetId));
       const newlyArrivedPartner: ChatMessage[] = [];
       const toMarkDelivered: string[] = [];
       const toMarkRead: string[] = [];
+      const readOwnIdsToPrune: string[] = [];
 
       const activelyViewingChat =
         screenRef.current === "chat" &&
@@ -565,21 +623,8 @@ export default function Home() {
 
       let changed = false;
 
-      // Remove messages that were unsent/deleted on the server by either device
-      const deleteGraceCutoff = Date.now() - 4000;
-      for (const [id, local] of currentMap.entries()) {
-        if (
-          !serverIds.has(id) &&
-          local.status !== "sending" &&
-          local.status !== "failed" &&
-          local.createdAt < deleteGraceCutoff
-        ) {
-          currentMap.delete(id);
-          changed = true;
-        }
-      }
-
       for (const srv of serverMsgs) {
+        if (deletedTargetSet.has(srv.id)) continue;
         const local = currentMap.get(srv.id);
         if (!local) {
           changed = true;
@@ -590,16 +635,34 @@ export default function Home() {
         } else {
           const nextStatus =
             local.status === "sending" ? local.status : srv.status;
+          const nextEditedAt =
+            srv.editedAt && (!local.editedAt || srv.editedAt > local.editedAt)
+              ? srv.editedAt
+              : local.editedAt;
+          const nextText =
+            srv.editedAt && (!local.editedAt || srv.editedAt > local.editedAt)
+              ? srv.text
+              : local.text;
           const reactionsChanged =
             JSON.stringify(local.reactions || {}) !==
             JSON.stringify(srv.reactions || {});
-          if (local.status !== nextStatus || reactionsChanged) {
+          if (
+            local.status !== nextStatus ||
+            reactionsChanged ||
+            local.text !== nextText ||
+            local.editedAt !== nextEditedAt
+          ) {
             changed = true;
             currentMap.set(srv.id, {
               ...local,
+              text: nextText,
+              editedAt: nextEditedAt,
               status: nextStatus,
-              reactions: srv.reactions,
+              reactions: srv.reactions ?? local.reactions,
             });
+          }
+          if (srv.sender === activeProfile.role && nextStatus === "read") {
+            readOwnIdsToPrune.push(srv.id);
           }
         }
 
@@ -612,6 +675,51 @@ export default function Home() {
             toMarkDelivered.push(srv.id);
             const item = currentMap.get(srv.id);
             if (item) currentMap.set(srv.id, { ...item, status: "delivered" });
+          }
+        }
+      }
+
+      for (const rx of reactions) {
+        const target = currentMap.get(rx.targetId);
+        if (!target) continue;
+        const nextReactions = { ...(target.reactions || {}) };
+        if (rx.emoji) nextReactions[rx.sender] = rx.emoji;
+        else delete nextReactions[rx.sender];
+        const nextClean =
+          Object.keys(nextReactions).length > 0 ? nextReactions : undefined;
+        if (
+          JSON.stringify(target.reactions || {}) !==
+          JSON.stringify(nextClean || {})
+        ) {
+          changed = true;
+          currentMap.set(rx.targetId, { ...target, reactions: nextClean });
+        }
+      }
+
+      for (const ed of edits) {
+        const target = currentMap.get(ed.targetId);
+        if (!target || target.sender !== ed.sender) continue;
+        if (!target.editedAt || ed.editedAt >= target.editedAt) {
+          if (target.text !== ed.text || target.editedAt !== ed.editedAt) {
+            changed = true;
+            currentMap.set(ed.targetId, {
+              ...target,
+              text: ed.text,
+              editedAt: ed.editedAt,
+            });
+          }
+        }
+      }
+
+      for (const del of deletes) {
+        const removed = currentMap.get(del.targetId);
+        if (removed) {
+          currentMap.delete(del.targetId);
+          changed = true;
+          if (removed.media?.mediaId) {
+            void removeEncryptedMediaLocal(removed.media.mediaId).catch(
+              () => undefined
+            );
           }
         }
       }
@@ -637,6 +745,15 @@ export default function Home() {
           deliveredIds: toMarkDelivered,
           readIds: toMarkRead,
         });
+      }
+
+      if (readOwnIdsToPrune.length > 0 || ackedControlIds.length > 0) {
+        void pruneServerMessages(
+          activeSecret.code,
+          activeProfile.role,
+          readOwnIdsToPrune,
+          ackedControlIds
+        );
       }
 
       const unnotified = newlyArrivedPartner.filter(
@@ -784,7 +901,8 @@ export default function Home() {
               secret.code,
               profile.role,
               activelyViewingChat ? [] : [incoming.id],
-              activelyViewingChat ? [incoming.id] : []
+              activelyViewingChat ? [incoming.id] : [],
+              true
             ).catch(() => undefined);
 
             setPartnerTyping(false);
@@ -840,8 +958,44 @@ export default function Home() {
               })
             );
             if (!updated) return;
+            if (readSet.size > 0) {
+              const idsToPrune = Array.from(readSet);
+              window.setTimeout(() => {
+                if (secretRef.current && profileRef.current) {
+                  void pruneServerMessages(
+                    secretRef.current.code,
+                    profileRef.current.role,
+                    idsToPrune,
+                    []
+                  );
+                }
+              }, 900);
+            }
           } catch {
             // Ignore malformed ack
+          }
+        });
+
+        ch.on("broadcast", { event: "msg-edit" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as { id?: string; text?: string; editedAt?: number };
+            if (!payload.id || typeof payload.text !== "string") return;
+            const nextText = payload.text;
+            const nextEditedAt = Number(payload.editedAt) || Date.now();
+            await commitMessages(
+              (prev) =>
+                prev.map((m) =>
+                  m.id === payload.id
+                    ? { ...m, text: nextText, editedAt: nextEditedAt }
+                    : m
+                ),
+              "debounced"
+            );
+          } catch {
+            // Ignore malformed edit broadcast
           }
         });
 
@@ -890,6 +1044,14 @@ export default function Home() {
               (prev) => prev.filter((m) => m.id !== payload.id),
               "immediate"
             );
+            const removedTarget = messagesRef.current.find(
+              (m) => m.id === payload.id
+            );
+            if (removedTarget?.media?.mediaId) {
+              void removeEncryptedMediaLocal(removedTarget.media.mediaId).catch(
+                () => undefined
+              );
+            }
           } catch {
             // Ignore malformed delete broadcast
           }
@@ -1064,9 +1226,11 @@ export default function Home() {
     setSecret(null);
     setProfile(null);
     setMessages([]);
+    setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
     setReplyingTo(null);
-    setPreviewImageUrl(null);
+    setEditingMessage(null);
+    setPreviewImage(null);
     setActiveCall(null);
     setCallSignals([]);
     setShowCode(false);
@@ -1102,9 +1266,13 @@ export default function Home() {
 
   useEffect(() => {
     if (screen === "chat") {
+      setVisibleCount(MESSAGE_PAGE_SIZE);
       window.requestAnimationFrame(() => scrollToBottom(false));
+      if (secretRef.current) {
+        void refreshMessages();
+      }
     }
-  }, [screen, scrollToBottom]);
+  }, [screen, scrollToBottom, refreshMessages]);
 
   const openUnlockedSession = useCallback(async (rawSecretJson: string) => {
     const data = JSON.parse(rawSecretJson) as SecretData;
@@ -1137,6 +1305,7 @@ export default function Home() {
 
     messagesRef.current = history;
     setMessages(history);
+    setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
     setScreen("chat");
   }, []);
@@ -1639,12 +1808,18 @@ export default function Home() {
   const unsendMessage = useCallback(
     async (message: ChatMessage) => {
       const activeSecret = secretRef.current;
-      if (!activeSecret) return;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
 
       await commitMessages(
         (prev) => prev.filter((m) => m.id !== message.id),
         "immediate"
       );
+      if (message.media?.mediaId) {
+        void removeEncryptedMediaLocal(message.media.mediaId).catch(
+          () => undefined
+        );
+      }
       void broadcastEvent("msg-delete", { id: message.id });
 
       try {
@@ -1653,11 +1828,134 @@ export default function Home() {
           message.id,
           message.media?.mediaId
         );
+        void sendDeleteEvent(
+          activeSecret.code,
+          message.id,
+          activeProfile.role
+        ).catch(() => undefined);
       } catch {
         showTempNotice("Removed locally; server sync will retry.");
       }
     },
     [broadcastEvent, commitMessages, showTempNotice]
+  );
+
+  const editMessage = useCallback(
+    async (message: ChatMessage, nextText: string) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+      const trimmed = nextText.trim();
+      if (message.msgType === "text" && !trimmed) return;
+      const editedAt = Date.now();
+      setEditingMessage(null);
+
+      await commitMessages(
+        (prev) =>
+          prev.map((m) =>
+            m.id === message.id
+              ? { ...m, text: trimmed, editedAt }
+              : m
+          ),
+        "immediate"
+      );
+
+      void broadcastEvent("msg-edit", {
+        id: message.id,
+        text: trimmed,
+        editedAt,
+      });
+      try {
+        await sendEditEvent(
+          activeSecret.code,
+          message.id,
+          activeProfile.role,
+          trimmed,
+          editedAt
+        );
+      } catch {
+        showTempNotice("Edited locally; partner sync will retry.");
+      }
+    },
+    [broadcastEvent, commitMessages, showTempNotice]
+  );
+
+  const handleStartEdit = useCallback((message: ChatMessage) => {
+    setReplyingTo(null);
+    setEditingMessage(message);
+  }, []);
+
+  const handleStartReply = useCallback((ref: ReplyRef) => {
+    setEditingMessage(null);
+    setReplyingTo(ref);
+  }, []);
+
+  const handlePreviewImage = useCallback(
+    (url: string, attachment?: MediaAttachment) => {
+      setPreviewImage({ url, mime: attachment?.mime });
+    },
+    []
+  );
+
+  const saveImageUrlToPhone = useCallback(
+    async (url: string, mime = "image/jpeg") => {
+      const ext = mime.includes("png")
+        ? "png"
+        : mime.includes("webp")
+        ? "webp"
+        : "jpg";
+      const filename = `little-space-${Date.now()}.${ext}`;
+      try {
+        const res = await fetch(url);
+        const blob = await res.blob();
+        const file = new File([blob], filename, { type: blob.type || mime });
+        if (
+          platformInfo.isIos &&
+          typeof navigator !== "undefined" &&
+          navigator.canShare?.({ files: [file] })
+        ) {
+          await navigator.share({ files: [file] });
+          showTempNotice("Choose Save Image to save to Photos", 2500);
+          return;
+        }
+        const objectUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        showTempNotice("Photo saved to your device", 2200);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        showTempNotice("Could not save photo", 2500);
+      }
+    },
+    [platformInfo.isIos, showTempNotice]
+  );
+
+  const handleSaveBubbleImage = useCallback(
+    async (message: ChatMessage, cachedUrl?: string) => {
+      const activeSecret = secretRef.current;
+      if (!activeSecret || !message.media) return;
+      try {
+        const url =
+          cachedUrl ||
+          (await downloadEncryptedImage(
+            activeSecret.code,
+            message.media,
+            message.sender !== profileRef.current?.role
+          ));
+        if (!cachedUrl) {
+          cacheMediaUrl(message.media.mediaId, url);
+        }
+        await saveImageUrlToPhone(url, message.media.mime);
+      } catch {
+        showTempNotice("Could not load photo to save", 2500);
+      }
+    },
+    [cacheMediaUrl, saveImageUrlToPhone, showTempNotice]
   );
 
   const retryMessage = useCallback(
@@ -1887,6 +2185,13 @@ export default function Home() {
     saveRoomPrefs(profile.roomFingerprint, nextPrefs);
   }
 
+  function selectChatTheme(themeId: string) {
+    if (!profile) return;
+    const nextPrefs = { ...prefs, chatTheme: themeId };
+    setPrefs(nextPrefs);
+    saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+  }
+
   function updateDisguise(partial: Partial<DisguiseConfig>) {
     const next = { ...disguiseConfig, ...partial };
     setDisguiseConfig(next);
@@ -2047,6 +2352,41 @@ export default function Home() {
     showTempNotice("Invitation code copied");
   }
 
+  const visibleMessages = useMemo(
+    () =>
+      messages.length > visibleCount
+        ? messages.slice(messages.length - visibleCount)
+        : messages,
+    [messages, visibleCount]
+  );
+  const hasOlderMessages = messages.length > visibleMessages.length;
+
+  const loadOlderMessages = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el || loadingOlderRef.current) return;
+    if (messagesRef.current.length <= visibleCount) return;
+    loadingOlderRef.current = true;
+    pendingScrollRestoreRef.current = {
+      prevHeight: el.scrollHeight,
+      prevTop: el.scrollTop,
+    };
+    setVisibleCount((c) => c + MESSAGE_PAGE_SIZE);
+  }, [visibleCount]);
+
+  useLayoutEffect(() => {
+    const snap = pendingScrollRestoreRef.current;
+    const el = chatScrollRef.current;
+    if (!snap || !el) return;
+    pendingScrollRestoreRef.current = null;
+    const delta = el.scrollHeight - snap.prevHeight;
+    if (delta > 0) {
+      el.scrollTop = snap.prevTop + delta;
+    }
+    window.requestAnimationFrame(() => {
+      loadingOlderRef.current = false;
+    });
+  }, [visibleMessages.length]);
+
   function handleChatScroll() {
     const el = chatScrollRef.current;
     if (!el) return;
@@ -2056,9 +2396,21 @@ export default function Home() {
     if (atBottom && unreadCount > 0) {
       setUnreadCount(0);
     }
+    if (el.scrollTop < 100 && hasOlderMessages && !loadingOlderRef.current) {
+      loadOlderMessages();
+    }
   }
 
-  const shell = dark
+  const chatTheme = useMemo(
+    () => getChatTheme(prefs.chatTheme),
+    [prefs.chatTheme]
+  );
+  const useCustomChatTheme = screen === "chat" || screen === "settings";
+  const shell = useCustomChatTheme
+    ? `${dark ? chatTheme.darkBg : chatTheme.lightBg} ${
+        dark ? "text-[#eee9df]" : "text-[#292821]"
+      }`
+    : dark
     ? "bg-[#20211f] text-[#eee9df]"
     : "bg-[#f5f2ec] text-[#292821]";
   const panel = dark
@@ -2109,23 +2461,37 @@ export default function Home() {
         />
       )}
 
-      {previewImageUrl && (
+      {previewImage && (
         <div
-          onClick={() => setPreviewImageUrl(null)}
+          onClick={() => setPreviewImage(null)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
         >
-          <button
-            type="button"
-            onClick={() => setPreviewImageUrl(null)}
-            aria-label="Close image preview"
-            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white"
-          >
-            <X size={20} />
-          </button>
+          <div className="absolute right-4 top-4 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void saveImageUrlToPhone(previewImage.url, previewImage.mime);
+              }}
+              aria-label="Save photo to phone"
+              className="flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/25"
+            >
+              <Download size={16} /> Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              aria-label="Close image preview"
+              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+            >
+              <X size={20} />
+            </button>
+          </div>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={previewImageUrl}
+            src={previewImage.url}
             alt="Full screen shared photo"
+            onClick={(e) => e.stopPropagation()}
             className="max-h-[90dvh] max-w-full rounded-xl object-contain"
           />
         </div>
@@ -2497,7 +2863,9 @@ export default function Home() {
               className={`mb-2 flex shrink-0 items-center justify-between rounded-2xl border px-3.5 py-2.5 ${panel}`}
             >
               <div className="flex min-w-0 items-center gap-3">
-                <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#e7dfd1] text-[#625b4d]">
+                <div
+                  className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
+                >
                   <Heart size={18} />
                   {partnerOnline && (
                     <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
@@ -2509,7 +2877,9 @@ export default function Home() {
                       {partnerDisplay}
                     </p>
                     {unreadCount > 0 && (
-                      <span className="rounded-full bg-[#625b4d] px-2 py-0.5 text-[10px] font-medium text-white">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${chatTheme.accentBg}`}
+                      >
                         {unreadCount}
                       </span>
                     )}
@@ -2564,7 +2934,7 @@ export default function Home() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void refreshMessages()}
+                  onClick={() => void refreshMessages(true)}
                   className={`rounded-full p-2 ${muted}`}
                   aria-label="Sync messages"
                   title="Sync now"
@@ -2607,8 +2977,24 @@ export default function Home() {
                 </div>
               )}
 
-              {messages.map((message, idx) => {
-                const prev = idx > 0 ? messages[idx - 1] : null;
+              {hasOlderMessages && (
+                <div className="flex justify-center py-1">
+                  <button
+                    type="button"
+                    onClick={loadOlderMessages}
+                    className={`rounded-full px-3 py-1 text-[11px] ${
+                      dark
+                        ? "bg-[#30312d] text-[#aaa79e]"
+                        : "bg-[#ebe6dc] text-[#787266]"
+                    }`}
+                  >
+                    Load older messages ({messages.length - visibleMessages.length} more)
+                  </button>
+                </div>
+              )}
+
+              {visibleMessages.map((message, idx) => {
+                const prev = idx > 0 ? visibleMessages[idx - 1] : null;
                 const showDate =
                   !prev ||
                   new Date(prev.createdAt).toDateString() !==
@@ -2623,6 +3009,7 @@ export default function Home() {
                     partnerDisplay={partnerDisplay}
                     code={secret.code}
                     dark={dark}
+                    theme={chatTheme}
                     mutedClass={muted}
                     menuOpen={openMenuMessageId === message.id}
                     cachedMediaUrl={
@@ -2631,11 +3018,13 @@ export default function Home() {
                         : undefined
                     }
                     onCacheMediaUrl={cacheMediaUrl}
-                    onPreviewImage={setPreviewImageUrl}
-                    onReply={setReplyingTo}
-                    onRetry={(msg) => void retryMessage(msg)}
-                    onReact={(id, emoji) => void toggleReaction(id, emoji)}
-                    onUnsend={(msg) => void unsendMessage(msg)}
+                    onPreviewImage={handlePreviewImage}
+                    onSaveImage={handleSaveBubbleImage}
+                    onReply={handleStartReply}
+                    onEdit={handleStartEdit}
+                    onRetry={retryMessage}
+                    onReact={toggleReaction}
+                    onUnsend={unsendMessage}
                     onToggleMenu={setOpenMenuMessageId}
                   />
                 );
@@ -2647,7 +3036,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => scrollToBottom(true)}
-                  className="flex items-center gap-1.5 rounded-full bg-[#625b4d] px-3 py-1.5 text-xs font-medium text-white shadow-sm"
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-white shadow-sm ${chatTheme.accentBg}`}
                 >
                   <ArrowDown size={13} />
                   <span>
@@ -2668,13 +3057,17 @@ export default function Home() {
               dark={dark}
               panelClass={panel}
               mutedClass={muted}
+              accentClass={chatTheme.accentBg}
               myRole={profile.role}
               partnerDisplay={partnerDisplay}
               replyingTo={replyingTo}
+              editingMessage={editingMessage}
               uploadingMedia={uploadingMedia}
               onCancelReply={() => setReplyingTo(null)}
+              onCancelEdit={() => setEditingMessage(null)}
               onTyping={sendTypingSignal}
               onSendText={(txt) => void sendTextMessage(txt)}
+              onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
               onPickImage={(file, caption) =>
                 void handleImagePicked(file, caption)
               }
@@ -2740,6 +3133,48 @@ export default function Home() {
                   </button>
                 </div>
               )}
+            </div>
+
+            <div className={`rounded-2xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold">Chat theme</p>
+                  <p className={`mt-1 text-xs ${muted}`}>
+                    Changes only the private chat look. The journal cover stays plain.
+                  </p>
+                </div>
+                <span className={`text-xs font-medium ${chatTheme.accentText}`}>
+                  {chatTheme.name}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {CHAT_THEMES.map((t) => {
+                  const selected = chatTheme.id === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => selectChatTheme(t.id)}
+                      aria-pressed={selected}
+                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+                        selected
+                          ? dark
+                            ? "border-[#eee9df] bg-[#353631] font-semibold"
+                            : "border-[#292821] bg-[#f5f2ec] font-semibold"
+                          : dark
+                          ? "border-[#41413c] hover:bg-[#353631]/60"
+                          : "border-[#e9e2d7] hover:bg-[#f5f2ec]/70"
+                      }`}
+                    >
+                      <span
+                        className="h-5 w-5 shrink-0 rounded-full border border-black/15"
+                        style={{ backgroundColor: t.swatch }}
+                      />
+                      <span className="truncate">{t.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className={`rounded-2xl border p-4 ${panel}`}>

@@ -497,6 +497,63 @@ export async function deleteRoomMessage(
   }
 }
 
+export async function pruneRoomMessages(
+  roomId: string,
+  authToken: string,
+  viewerRole: "A" | "B",
+  readOwnIds: string[],
+  ackedControlIds: string[]
+): Promise<number> {
+  await verifyRoomAuth(roomId, authToken);
+  const mode = ensureBackend();
+  const partnerRole: "A" | "B" = viewerRole === "A" ? "B" : "A";
+  let deleted = 0;
+
+  if (mode === "supabase") {
+    const sb = getSupabaseAdmin();
+    if (readOwnIds.length > 0) {
+      const { data } = await sb
+        .from("ls_messages")
+        .delete()
+        .eq("room_id", roomId)
+        .eq("sender", viewerRole)
+        .eq("status", "read")
+        .in("id", readOwnIds)
+        .select("id");
+      deleted += data?.length || 0;
+    }
+    if (ackedControlIds.length > 0) {
+      const { data } = await sb
+        .from("ls_messages")
+        .delete()
+        .eq("room_id", roomId)
+        .eq("sender", partnerRole)
+        .in("id", ackedControlIds)
+        .select("id");
+      deleted += data?.length || 0;
+    }
+    return deleted;
+  }
+
+  return withLocalDb((db) => {
+    const list = db.messages[roomId];
+    if (!list || list.length === 0) return 0;
+    const readSet = new Set(readOwnIds);
+    const ctrlSet = new Set(ackedControlIds);
+    const before = list.length;
+    db.messages[roomId] = list.filter((m) => {
+      if (readSet.has(m.id) && m.sender === viewerRole && m.status === "read") {
+        return false;
+      }
+      if (ctrlSet.has(m.id) && m.sender === partnerRole) {
+        return false;
+      }
+      return true;
+    });
+    return before - db.messages[roomId].length;
+  }, true);
+}
+
 export async function updateMessageStatuses(
   roomId: string,
   authToken: string,
@@ -631,6 +688,31 @@ export async function getEncryptedMedia(
   } catch {
     return null;
   }
+}
+
+export async function deleteEncryptedMedia(
+  roomId: string,
+  authToken: string,
+  mediaId: string
+): Promise<void> {
+  await verifyRoomAuth(roomId, authToken);
+  if (!UUID_RE.test(mediaId)) {
+    throw new RoomAuthError("Invalid media identifier", 400);
+  }
+  const mode = ensureBackend();
+  const objectPath = `${roomId}/${mediaId}.bin`;
+
+  if (mode === "supabase") {
+    const sb = getSupabaseAdmin();
+    await sb.storage
+      .from("little-space-media")
+      .remove([objectPath])
+      .catch(() => undefined);
+    return;
+  }
+
+  const dest = path.join(LOCAL_MEDIA_DIR, roomId, `${mediaId}.bin`);
+  await rm(dest, { force: true }).catch(() => undefined);
 }
 
 export async function pushCallSignal(

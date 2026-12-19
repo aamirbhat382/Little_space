@@ -6,6 +6,7 @@ import {
   roomAuthToken,
   roomServerId,
 } from "./crypto";
+import { loadEncryptedMediaLocal, saveEncryptedMediaLocal } from "./storage";
 import type {
   CallLogMeta,
   ChatMessage,
@@ -188,23 +189,38 @@ export interface DecryptedMessageItem {
 
 export interface DecryptedReactionItem {
   kind: "reaction";
+  rowId: string;
   targetId: string;
   sender: Role;
   emoji: string;
 }
 
+export interface DecryptedEditItem {
+  kind: "edit";
+  rowId: string;
+  targetId: string;
+  sender: Role;
+  text: string;
+  editedAt: number;
+}
+
+export interface DecryptedDeleteItem {
+  kind: "delete";
+  rowId: string;
+  targetId: string;
+  sender: Role;
+}
+
 const reactionDecryptCache = new Map<
   string,
-  { ciphertext: string; parsed: DecryptedReactionItem }
+  {
+    ciphertext: string;
+    parsed: DecryptedReactionItem | DecryptedEditItem | DecryptedDeleteItem;
+  }
 >();
 
-export async function reactionRowId(
-  targetMessageId: string,
-  role: Role
-): Promise<string> {
-  const bytes = new TextEncoder().encode(
-    `little-space-react-v1:${targetMessageId}:${role}`
-  );
+async function deterministicRowUuid(seed: string): Promise<string> {
+  const bytes = new TextEncoder().encode(seed);
   const buf = new Uint8Array(bytes.byteLength);
   buf.set(bytes);
   const digest = new Uint8Array(
@@ -217,6 +233,24 @@ export async function reactionRowId(
     13,
     16
   )}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function reactionRowId(
+  targetMessageId: string,
+  role: Role
+): Promise<string> {
+  return deterministicRowUuid(`little-space-react-v1:${targetMessageId}:${role}`);
+}
+
+export function editRowId(targetMessageId: string, role: Role): Promise<string> {
+  return deterministicRowUuid(`little-space-edit-v1:${targetMessageId}:${role}`);
+}
+
+export function deleteRowId(
+  targetMessageId: string,
+  role: Role
+): Promise<string> {
+  return deterministicRowUuid(`little-space-delete-v1:${targetMessageId}:${role}`);
 }
 
 export async function decryptEncryptedRow(
@@ -232,10 +266,16 @@ export async function decryptAnyServerRow(
   code: string,
   row: EncryptedServerRow,
   myRole: Role
-): Promise<DecryptedMessageItem | DecryptedReactionItem | null> {
-  const cachedReaction = reactionDecryptCache.get(row.id);
-  if (cachedReaction && cachedReaction.ciphertext === row.ciphertext) {
-    return cachedReaction.parsed;
+): Promise<
+  | DecryptedMessageItem
+  | DecryptedReactionItem
+  | DecryptedEditItem
+  | DecryptedDeleteItem
+  | null
+> {
+  const cachedControl = reactionDecryptCache.get(row.id);
+  if (cachedControl && cachedControl.ciphertext === row.ciphertext) {
+    return cachedControl.parsed;
   }
 
   try {
@@ -243,6 +283,7 @@ export async function decryptAnyServerRow(
       kind?: string;
       targetId?: string;
       emoji?: string;
+      editedAt?: number;
       id?: string;
       text?: string;
       sender?: Role;
@@ -259,9 +300,40 @@ export async function decryptAnyServerRow(
     if (plain.kind === "reaction" && typeof plain.targetId === "string") {
       const parsed: DecryptedReactionItem = {
         kind: "reaction",
+        rowId: row.id,
         targetId: plain.targetId,
         sender,
         emoji: typeof plain.emoji === "string" ? plain.emoji : "",
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
+    if (plain.kind === "edit" && typeof plain.targetId === "string") {
+      const parsed: DecryptedEditItem = {
+        kind: "edit",
+        rowId: row.id,
+        targetId: plain.targetId,
+        sender,
+        text: typeof plain.text === "string" ? plain.text : "",
+        editedAt: Number(plain.editedAt) || row.createdAt,
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
+    if (plain.kind === "delete" && typeof plain.targetId === "string") {
+      const parsed: DecryptedDeleteItem = {
+        kind: "delete",
+        rowId: row.id,
+        targetId: plain.targetId,
+        sender,
       };
       reactionDecryptCache.set(row.id, {
         ciphertext: row.ciphertext,
@@ -286,6 +358,10 @@ export async function decryptAnyServerRow(
         sender,
         msgType: plain.msgType || row.msgType || "text",
         createdAt: Number(plain.createdAt) || row.createdAt,
+        editedAt:
+          typeof plain.editedAt === "number" && Number.isFinite(plain.editedAt)
+            ? plain.editedAt
+            : undefined,
         status: row.status || "sent",
         replyTo: plain.replyTo,
         media: plain.media,
@@ -332,12 +408,21 @@ export async function sendEncryptedMessage(
   }
 }
 
+export interface FetchRoomMessagesResult {
+  messages: ChatMessage[];
+  reactions: Array<{ targetId: string; sender: Role; emoji: string }>;
+  edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }>;
+  deletes: Array<{ targetId: string; sender: Role }>;
+  ackedControlIds: string[];
+  partnerName?: string;
+}
+
 export async function fetchRoomMessages(
   code: string,
   myRole: Role,
   afterMs = 0,
   knownMessages?: Map<string, ChatMessage>
-): Promise<{ messages: ChatMessage[]; partnerName?: string }> {
+): Promise<FetchRoomMessagesResult> {
   const { roomId, authToken } = await roomCredentials(code);
   const url = afterMs > 0 ? `/api/messages?after=${afterMs}` : "/api/messages";
   const response = await fetchWithRetry(
@@ -362,7 +447,10 @@ export async function fetchRoomMessages(
   };
 
   const messagesMap = new Map<string, ChatMessage>();
-  const reactionsByTarget = new Map<string, Partial<Record<Role, string>>>();
+  const reactions: Array<{ targetId: string; sender: Role; emoji: string }> = [];
+  const edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }> = [];
+  const deletes: Array<{ targetId: string; sender: Role }> = [];
+  const ackedControlIds: string[] = [];
   let partnerName: string | undefined;
 
   for (const row of data.messages) {
@@ -379,13 +467,38 @@ export async function fetchRoomMessages(
     if (!decrypted) continue;
 
     if (decrypted.kind === "reaction") {
-      const targetMap = reactionsByTarget.get(decrypted.targetId) || {};
-      if (decrypted.emoji) {
-        targetMap[decrypted.sender] = decrypted.emoji;
-      } else {
-        delete targetMap[decrypted.sender];
+      reactions.push({
+        targetId: decrypted.targetId,
+        sender: decrypted.sender,
+        emoji: decrypted.emoji,
+      });
+      if (decrypted.sender !== myRole) {
+        ackedControlIds.push(decrypted.rowId);
       }
-      reactionsByTarget.set(decrypted.targetId, targetMap);
+      continue;
+    }
+
+    if (decrypted.kind === "edit") {
+      edits.push({
+        targetId: decrypted.targetId,
+        sender: decrypted.sender,
+        text: decrypted.text,
+        editedAt: decrypted.editedAt,
+      });
+      if (decrypted.sender !== myRole) {
+        ackedControlIds.push(decrypted.rowId);
+      }
+      continue;
+    }
+
+    if (decrypted.kind === "delete") {
+      deletes.push({
+        targetId: decrypted.targetId,
+        sender: decrypted.sender,
+      });
+      if (decrypted.sender !== myRole) {
+        ackedControlIds.push(decrypted.rowId);
+      }
       continue;
     }
 
@@ -393,20 +506,14 @@ export async function fetchRoomMessages(
     messagesMap.set(decrypted.message.id, decrypted.message);
   }
 
-  for (const [targetId, rxMap] of reactionsByTarget.entries()) {
-    const target = messagesMap.get(targetId);
-    if (!target) continue;
-    const hasKeys = Object.keys(rxMap).length > 0;
-    messagesMap.set(targetId, {
-      ...target,
-      reactions: hasKeys ? { ...rxMap } : undefined,
-    });
-  }
-
   return {
     messages: Array.from(messagesMap.values()).sort(
       (a, b) => a.createdAt - b.createdAt
     ),
+    reactions,
+    edits,
+    deletes,
+    ackedControlIds,
     partnerName,
   };
 }
@@ -455,6 +562,116 @@ export async function sendReaction(
   }
 }
 
+export async function sendEditEvent(
+  code: string,
+  targetMessageId: string,
+  sender: Role,
+  text: string,
+  editedAt: number
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    editRowId(targetMessageId, sender),
+  ]);
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "edit",
+      targetId: targetMessageId,
+      sender,
+      text,
+      editedAt,
+    })
+  );
+
+  const response = await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: false,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: editedAt,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Could not sync message edit");
+  }
+}
+
+export async function sendDeleteEvent(
+  code: string,
+  targetMessageId: string,
+  sender: Role
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    deleteRowId(targetMessageId, sender),
+  ]);
+  const now = Date.now();
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "delete",
+      targetId: targetMessageId,
+      sender,
+    })
+  );
+
+  const response = await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: false,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: now,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Could not sync message deletion");
+  }
+}
+
+export async function pruneServerMessages(
+  code: string,
+  role: Role,
+  readOwnIds: string[],
+  ackedControlIds: string[]
+): Promise<void> {
+  if (readOwnIds.length === 0 && ackedControlIds.length === 0) return;
+  const { roomId, authToken } = await roomCredentials(code);
+  await fetch("/api/messages/prune", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      role,
+      readOwnIds,
+      ackedControlIds,
+    }),
+  }).catch(() => undefined);
+}
+
 export async function deleteMessageOnServer(
   code: string,
   messageId: string,
@@ -475,24 +692,39 @@ export async function markMessagesStatus(
   code: string,
   role: Role,
   deliveredIds: string[],
-  readIds: string[]
-): Promise<void> {
-  if (deliveredIds.length === 0 && readIds.length === 0) return;
+  readIds: string[],
+  retryIfMissing = false
+): Promise<string[]> {
+  if (deliveredIds.length === 0 && readIds.length === 0) return [];
   const { roomId, authToken } = await roomCredentials(code);
-  const response = await fetch("/api/messages/status", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      roomId,
-      authToken,
-      role,
-      deliveredIds,
-      readIds,
-    }),
-  });
-  if (!response.ok) {
-    throw new Error("Could not update message status");
+  const sendReq = async () => {
+    const response = await fetch("/api/messages/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId,
+        authToken,
+        role,
+        deliveredIds,
+        readIds,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error("Could not update message status");
+    }
+    const json = (await response.json()) as { updatedIds?: string[] };
+    return Array.isArray(json.updatedIds) ? json.updatedIds : [];
+  };
+
+  const updated = await sendReq();
+  if (
+    retryIfMissing &&
+    updated.length < deliveredIds.length + readIds.length
+  ) {
+    await sleep(750);
+    return sendReq();
   }
+  return updated;
 }
 
 export async function uploadEncryptedImage(
@@ -505,6 +737,7 @@ export async function uploadEncryptedImage(
   const { roomId, authToken } = await roomCredentials(code);
   const mediaId = crypto.randomUUID();
   const { iv, encrypted } = await encryptBytes(code, plainBytes);
+  await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
   const body = new Uint8Array(encrypted.byteLength);
   body.set(encrypted);
 
@@ -536,6 +769,7 @@ export async function uploadEncryptedAudio(
   const { roomId, authToken } = await roomCredentials(code);
   const mediaId = crypto.randomUUID();
   const { iv, encrypted } = await encryptBytes(code, plainBytes);
+  await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
   const body = new Uint8Array(encrypted.byteLength);
   body.set(encrypted);
 
@@ -558,10 +792,38 @@ export async function uploadEncryptedAudio(
   return { mediaId, iv, mime, durationSec };
 }
 
+export async function deleteMediaOnServer(
+  code: string,
+  mediaId: string
+): Promise<void> {
+  const { roomId, authToken } = await roomCredentials(code);
+  await fetch(`/api/media?mediaId=${encodeURIComponent(mediaId)}`, {
+    method: "DELETE",
+    headers: {
+      "x-room-id": roomId,
+      Authorization: `Bearer ${authToken}`,
+    },
+  }).catch(() => undefined);
+}
+
 export async function downloadEncryptedMediaUrl(
   code: string,
-  attachment: MediaAttachment
+  attachment: MediaAttachment,
+  deleteAfterLocalSave = false
 ): Promise<string> {
+  const localEncrypted = await loadEncryptedMediaLocal(attachment.mediaId).catch(
+    () => null
+  );
+  if (localEncrypted) {
+    const plain = await decryptBytes(code, attachment.iv, localEncrypted);
+    const copy = new Uint8Array(plain.byteLength);
+    copy.set(plain);
+    const blob = new Blob([copy.buffer], {
+      type: attachment.mime || "application/octet-stream",
+    });
+    return URL.createObjectURL(blob);
+  }
+
   const { roomId, authToken } = await roomCredentials(code);
   const response = await fetch(
     `/api/media?mediaId=${encodeURIComponent(attachment.mediaId)}`,
@@ -577,6 +839,18 @@ export async function downloadEncryptedMediaUrl(
   }
   const encrypted = new Uint8Array(await response.arrayBuffer());
   const plain = await decryptBytes(code, attachment.iv, encrypted);
+
+  let savedLocally = false;
+  try {
+    await saveEncryptedMediaLocal(attachment.mediaId, encrypted);
+    savedLocally = true;
+  } catch {
+    savedLocally = false;
+  }
+  if (savedLocally && deleteAfterLocalSave) {
+    void deleteMediaOnServer(code, attachment.mediaId);
+  }
+
   const copy = new Uint8Array(plain.byteLength);
   copy.set(plain);
   const blob = new Blob([copy.buffer], {

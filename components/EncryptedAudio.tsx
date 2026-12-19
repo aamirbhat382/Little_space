@@ -9,6 +9,7 @@ interface EncryptedAudioProps {
   code: string;
   attachment: MediaAttachment;
   cachedUrl?: string;
+  deleteAfterLocalSave?: boolean;
   onCacheUrl: (mediaId: string, url: string) => void;
   mine: boolean;
   dark: boolean;
@@ -25,6 +26,7 @@ export function EncryptedAudio({
   code,
   attachment,
   cachedUrl,
+  deleteAfterLocalSave = false,
   onCacheUrl,
   mine,
   dark,
@@ -57,7 +59,11 @@ export function EncryptedAudio({
       setLoading(true);
       setFailed(false);
       try {
-        playUrl = await downloadEncryptedMediaUrl(code, attachment);
+        playUrl = await downloadEncryptedMediaUrl(
+          code,
+          attachment,
+          deleteAfterLocalSave
+        );
         onCacheUrl(attachment.mediaId, playUrl);
         setUrl(playUrl);
       } catch {

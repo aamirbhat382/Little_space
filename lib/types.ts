@@ -49,6 +49,7 @@ export interface ChatMessage {
   sender: Role;
   msgType: MessageKind;
   createdAt: number;
+  editedAt?: number;
   status: MessageStatus;
   replyTo?: ReplyRef;
   media?: MediaAttachment;
@@ -65,6 +66,7 @@ export interface SecretData {
 export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
+  chatTheme?: string;
 }
 
 export interface DecoyNote {

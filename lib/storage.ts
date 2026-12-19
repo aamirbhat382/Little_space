@@ -16,7 +16,7 @@ import type {
 } from "./types";
 
 const DB_NAME = "little-space-local";
-const VERSION = 3;
+const VERSION = 4;
 
 const writeQueues = new Map<string, Promise<void>>();
 const pendingSaveTimers = new Map<string, number>();
@@ -53,6 +53,7 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("vault")) db.createObjectStore("vault");
       if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages");
       if (!db.objectStoreNames.contains("keys")) db.createObjectStore("keys");
+      if (!db.objectStoreNames.contains("media")) db.createObjectStore("media");
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -163,10 +164,11 @@ export async function unlockGestureVaultPayload(): Promise<string | null> {
 export async function clearVault(): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(["vault", "messages", "keys"], "readwrite");
+    const tx = db.transaction(["vault", "messages", "keys", "media"], "readwrite");
     tx.objectStore("vault").clear();
     tx.objectStore("messages").clear();
     tx.objectStore("keys").clear();
+    tx.objectStore("media").clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -273,6 +275,10 @@ export async function loadMessages(
             ? item.msgType
             : "text",
         createdAt: Number(item.createdAt) || Date.now(),
+        editedAt:
+          typeof item.editedAt === "number" && Number.isFinite(item.editedAt)
+            ? item.editedAt
+            : undefined,
         status: normalizeStatus(item.status),
         replyTo: item.replyTo,
         media: item.media,
@@ -284,6 +290,46 @@ export async function loadMessages(
   } catch {
     return [];
   }
+}
+
+export async function saveEncryptedMediaLocal(
+  mediaId: string,
+  encryptedBytes: Uint8Array
+): Promise<void> {
+  const copy = new Uint8Array(encryptedBytes.byteLength);
+  copy.set(encryptedBytes);
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("media", "readwrite");
+    tx.objectStore("media").put(copy.buffer, mediaId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadEncryptedMediaLocal(
+  mediaId: string
+): Promise<Uint8Array | null> {
+  const db = await openDb();
+  const buf = await new Promise<ArrayBuffer | null>((resolve, reject) => {
+    const req = db
+      .transaction("media", "readonly")
+      .objectStore("media")
+      .get(mediaId);
+    req.onsuccess = () => resolve((req.result as ArrayBuffer) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  return buf ? new Uint8Array(buf) : null;
+}
+
+export async function removeEncryptedMediaLocal(mediaId: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("media", "readwrite");
+    tx.objectStore("media").delete(mediaId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 export async function hashPinLocally(pin: string): Promise<string> {
@@ -393,16 +439,26 @@ export function loadRoomPrefs(room: string): RoomPrefs {
   try {
     const raw = localStorage.getItem(`ls-prefs-${room}`);
     if (!raw) {
-      return { notificationsEnabled: false, autoLockOnHide: true };
+      return {
+        notificationsEnabled: false,
+        autoLockOnHide: true,
+        chatTheme: "warm-paper",
+      };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
     return {
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
       autoLockOnHide:
         parsed.autoLockOnHide === undefined ? true : Boolean(parsed.autoLockOnHide),
+      chatTheme:
+        typeof parsed.chatTheme === "string" ? parsed.chatTheme : "warm-paper",
     };
   } catch {
-    return { notificationsEnabled: false, autoLockOnHide: true };
+    return {
+      notificationsEnabled: false,
+      autoLockOnHide: true,
+      chatTheme: "warm-paper",
+    };
   }
 }
 

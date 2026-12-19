@@ -1,21 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Image as ImageIcon, Mic, Send, Smile, Trash2, X } from "lucide-react";
+import { Check, Image as ImageIcon, Mic, Pencil, Send, Smile, Trash2, X } from "lucide-react";
 import { EmojiPicker } from "@/components/EmojiPicker";
-import type { ReplyRef, Role } from "@/lib/types";
+import type { ChatMessage, ReplyRef, Role } from "@/lib/types";
 
 interface ChatComposerProps {
   dark: boolean;
   panelClass: string;
   mutedClass: string;
+  accentClass: string;
   myRole: Role;
   partnerDisplay: string;
   replyingTo: ReplyRef | null;
+  editingMessage: ChatMessage | null;
   uploadingMedia: boolean;
   onCancelReply: () => void;
+  onCancelEdit: () => void;
   onTyping: () => void;
   onSendText: (text: string) => void;
+  onSubmitEdit: (message: ChatMessage, nextText: string) => void;
   onPickImage: (file: File, caption: string) => void;
   onSendAudio: (bytes: Uint8Array, mime: string, durationSec: number) => void;
   onMediaPickerOpen: () => void;
@@ -40,13 +44,17 @@ export function ChatComposer({
   dark,
   panelClass,
   mutedClass,
+  accentClass,
   myRole,
   partnerDisplay,
   replyingTo,
+  editingMessage,
   uploadingMedia,
   onCancelReply,
+  onCancelEdit,
   onTyping,
   onSendText,
+  onSubmitEdit,
   onPickImage,
   onSendAudio,
   onMediaPickerOpen,
@@ -82,6 +90,18 @@ export function ChatComposer({
   };
 
   useEffect(() => {
+    if (editingMessage) {
+      setDraft(editingMessage.text || "");
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          autoResize(textareaRef.current);
+        }
+      });
+    }
+  }, [editingMessage]);
+
+  useEffect(() => {
     return () => {
       recCancelledRef.current = true;
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -104,7 +124,17 @@ export function ChatComposer({
 
   function submitText() {
     const trimmed = draft.trim();
-    if (!trimmed || uploadingMedia) return;
+    if (uploadingMedia) return;
+    if (editingMessage) {
+      // Allow clearing caption on an image, require non-empty text for text messages
+      if (editingMessage.msgType === "text" && !trimmed) return;
+      setDraft("");
+      setEmojiOpen(false);
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      onSubmitEdit(editingMessage, trimmed);
+      return;
+    }
+    if (!trimmed) return;
     setDraft("");
     setEmojiOpen(false);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -233,7 +263,34 @@ export function ChatComposer({
         />
       )}
 
-      {replyingTo && (
+      {editingMessage && (
+        <div
+          className={`mb-1.5 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${panelClass}`}
+        >
+          <div className="min-w-0 border-l-2 border-[#8c7d65] pl-2.5">
+            <p className="flex items-center gap-1 font-semibold">
+              <Pencil size={11} /> Editing message
+            </p>
+            <p className={`truncate ${mutedClass}`}>
+              {editingMessage.text || "Photo caption"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDraft("");
+              if (textareaRef.current) textareaRef.current.style.height = "auto";
+              onCancelEdit();
+            }}
+            aria-label="Cancel edit"
+            className={`p-1 ${mutedClass}`}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {!editingMessage && replyingTo && (
         <div
           className={`mb-1.5 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${panelClass}`}
         >
@@ -285,7 +342,7 @@ export function ChatComposer({
             type="button"
             onClick={stopAndSendRecording}
             aria-label="Send voice note"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#625b4d] text-white"
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${accentClass}`}
           >
             <Send size={17} />
           </button>
@@ -345,11 +402,20 @@ export function ChatComposer({
                 : "placeholder:text-[#a19a8d]"
             }`}
           />
-          {draft.trim() ? (
+          {editingMessage ? (
+            <button
+              type="submit"
+              disabled={uploadingMedia || (editingMessage.msgType === "text" && !draft.trim())}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
+              aria-label="Save edit"
+            >
+              <Check size={18} />
+            </button>
+          ) : draft.trim() ? (
             <button
               type="submit"
               disabled={uploadingMedia}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#625b4d] text-white disabled:opacity-40"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
               aria-label="Send message"
             >
               <Send size={17} />
@@ -359,7 +425,7 @@ export function ChatComposer({
               type="button"
               disabled={uploadingMedia}
               onClick={() => void startRecording()}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#625b4d] text-white disabled:opacity-40"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
               aria-label="Record voice note"
             >
               <Mic size={18} />

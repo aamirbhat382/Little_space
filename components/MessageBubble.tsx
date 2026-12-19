@@ -6,7 +6,9 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Download,
   MoreHorizontal,
+  Pencil,
   Phone,
   PhoneMissed,
   Reply,
@@ -15,7 +17,8 @@ import {
 } from "lucide-react";
 import { EncryptedAudio } from "@/components/EncryptedAudio";
 import { EncryptedImage } from "@/components/EncryptedImage";
-import type { ChatMessage, ReplyRef, Role } from "@/lib/types";
+import type { ChatTheme } from "@/lib/chat-themes";
+import type { ChatMessage, MediaAttachment, ReplyRef, Role } from "@/lib/types";
 
 const QUICK_REACTIONS = ["❤️", "🥰", "😂", "🥹", "👍"];
 
@@ -62,12 +65,15 @@ interface MessageBubbleProps {
   partnerDisplay: string;
   code: string;
   dark: boolean;
+  theme: ChatTheme;
   mutedClass: string;
   menuOpen: boolean;
   cachedMediaUrl?: string;
   onCacheMediaUrl: (mediaId: string, url: string) => void;
-  onPreviewImage: (url: string) => void;
+  onPreviewImage: (url: string, attachment?: MediaAttachment) => void;
+  onSaveImage: (msg: ChatMessage, cachedUrl?: string) => void;
   onReply: (ref: ReplyRef) => void;
+  onEdit: (msg: ChatMessage) => void;
   onRetry: (msg: ChatMessage) => void;
   onReact: (messageId: string, emoji: string) => void;
   onUnsend: (msg: ChatMessage) => void;
@@ -81,12 +87,15 @@ export const MessageBubble = memo(function MessageBubble({
   partnerDisplay,
   code,
   dark,
+  theme,
   mutedClass,
   menuOpen,
   cachedMediaUrl,
   onCacheMediaUrl,
   onPreviewImage,
+  onSaveImage,
   onReply,
+  onEdit,
   onRetry,
   onReact,
   onUnsend,
@@ -271,12 +280,14 @@ export const MessageBubble = memo(function MessageBubble({
           }
           onClick={handleBubbleTap}
           onDoubleClick={() => onReact(message.id, "❤️")}
-          className={`relative max-w-[82%] select-text rounded-2xl px-3.5 py-2.5 transition-transform duration-75 ${
+          className={`relative max-w-[82%] select-text rounded-2xl px-3.5 py-2.5 ${
+            swipeX === 0 ? "transition-transform duration-150" : ""
+          } ${
             mine
-              ? "rounded-br-sm bg-[#5e584a] text-white"
-              : dark
-              ? "rounded-bl-sm bg-[#353631]"
-              : "rounded-bl-sm border border-[#ebe5da] bg-white"
+              ? `rounded-br-sm ${dark ? theme.myBubbleDark : theme.myBubbleLight}`
+              : `rounded-bl-sm ${
+                  dark ? theme.partnerBubbleDark : theme.partnerBubbleLight
+                }`
           }`}
         >
           {message.replyTo && (
@@ -302,6 +313,7 @@ export const MessageBubble = memo(function MessageBubble({
                 code={code}
                 attachment={message.media}
                 cachedUrl={cachedMediaUrl}
+                deleteAfterLocalSave={!mine}
                 onCacheUrl={onCacheMediaUrl}
                 onPreview={onPreviewImage}
                 dark={dark}
@@ -315,6 +327,7 @@ export const MessageBubble = memo(function MessageBubble({
                 code={code}
                 attachment={message.media}
                 cachedUrl={cachedMediaUrl}
+                deleteAfterLocalSave={!mine}
                 onCacheUrl={onCacheMediaUrl}
                 mine={mine}
                 dark={dark}
@@ -337,6 +350,7 @@ export const MessageBubble = memo(function MessageBubble({
               mine ? "text-white/70" : mutedClass
             }`}
           >
+            {message.editedAt && <span className="italic opacity-80">edited</span>}
             <span>
               {new Date(message.createdAt).toLocaleTimeString([], {
                 hour: "2-digit",
@@ -452,6 +466,30 @@ export const MessageBubble = memo(function MessageBubble({
             >
               <Reply size={12} /> Reply
             </button>
+            {mine && (message.msgType === "text" || message.msgType === "image") && (
+              <button
+                type="button"
+                onClick={() => {
+                  onEdit(message);
+                  onToggleMenu(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
+              >
+                <Pencil size={12} /> Edit
+              </button>
+            )}
+            {message.msgType === "image" && message.media && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveImage(message, cachedMediaUrl);
+                  onToggleMenu(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
+              >
+                <Download size={12} /> Save
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

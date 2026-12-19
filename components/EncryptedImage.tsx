@@ -9,8 +9,9 @@ interface EncryptedImageProps {
   code: string;
   attachment: MediaAttachment;
   cachedUrl?: string;
+  deleteAfterLocalSave?: boolean;
   onCacheUrl: (mediaId: string, url: string) => void;
-  onPreview: (url: string) => void;
+  onPreview: (url: string, attachment: MediaAttachment) => void;
   dark: boolean;
 }
 
@@ -18,6 +19,7 @@ export function EncryptedImage({
   code,
   attachment,
   cachedUrl,
+  deleteAfterLocalSave = false,
   onCacheUrl,
   onPreview,
   dark,
@@ -33,7 +35,7 @@ export function EncryptedImage({
     let cancelled = false;
     setFailed(false);
 
-    downloadEncryptedImage(code, attachment)
+    downloadEncryptedImage(code, attachment, deleteAfterLocalSave)
       .then((objectUrl) => {
         if (cancelled) return;
         onCacheUrl(attachment.mediaId, objectUrl);
@@ -46,7 +48,7 @@ export function EncryptedImage({
     return () => {
       cancelled = true;
     };
-  }, [attachment, cachedUrl, code, onCacheUrl]);
+  }, [attachment, cachedUrl, code, deleteAfterLocalSave, onCacheUrl]);
 
   if (failed) {
     return (
@@ -76,7 +78,7 @@ export function EncryptedImage({
   return (
     <button
       type="button"
-      onClick={() => onPreview(url)}
+      onClick={() => onPreview(url, attachment)}
       className="block overflow-hidden rounded-xl focus:outline-none"
       aria-label="View full image"
     >
@@ -84,6 +86,8 @@ export function EncryptedImage({
       <img
         src={url}
         alt="Shared photo"
+        loading="lazy"
+        decoding="async"
         className="max-h-64 w-full max-w-[260px] rounded-xl object-cover"
       />
     </button>
