@@ -296,3 +296,12 @@ export async function roomFingerprint(code: string): Promise<string> {
     .slice(0, 12)
     .toUpperCase();
 }
+
+export function warmRoomCrypto(code: string): void {
+  void Promise.all([
+    deriveRoomKey(code),
+    roomServerId(code),
+    roomAuthToken(code),
+    roomRealtimeChannel(code),
+  ]).catch(() => undefined);
+}

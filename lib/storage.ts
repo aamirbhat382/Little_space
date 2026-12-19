@@ -267,7 +267,9 @@ export async function loadMessages(
         text: String(item.text ?? ""),
         sender: item.sender === "B" ? "B" : "A",
         msgType:
-          item.msgType === "image" || item.msgType === "call"
+          item.msgType === "image" ||
+          item.msgType === "audio" ||
+          item.msgType === "call"
             ? item.msgType
             : "text",
         createdAt: Number(item.createdAt) || Date.now(),
@@ -275,6 +277,7 @@ export async function loadMessages(
         replyTo: item.replyTo,
         media: item.media,
         callMeta: item.callMeta,
+        reactions: item.reactions,
       });
     }
     return normalized.sort((a, b) => a.createdAt - b.createdAt);

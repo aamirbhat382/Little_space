@@ -92,6 +92,15 @@ type RouteHandlerConfig<Route extends AppRouteHandlerRoutes = AppRouteHandlerRou
   type __Unused = __Check
 }
 
+// Validate ../../app/api/messages/delete/route.ts
+{
+  type __IsExpected<Specific extends RouteHandlerConfig<"/api/messages/delete">> = Specific
+  const handler = {} as typeof import("../../app/api/messages/delete/route.js")
+  type __Check = __IsExpected<typeof handler>
+  // @ts-ignore
+  type __Unused = __Check
+}
+
 // Validate ../../app/api/messages/route.ts
 {
   type __IsExpected<Specific extends RouteHandlerConfig<"/api/messages">> = Specific

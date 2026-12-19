@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import {
   BackendNotConfiguredError,
   listCallSignals,
@@ -57,9 +57,11 @@ export async function POST(request: NextRequest) {
 
     if (signalType === "offer") {
       const recipient: "A" | "B" = sender === "A" ? "B" : "A";
-      await notifyRoomRole(roomId, authToken, recipient, "incoming-call").catch(
-        () => undefined
-      );
+      after(async () => {
+        await notifyRoomRole(roomId, authToken, recipient, "incoming-call").catch(
+          () => undefined
+        );
+      });
     }
 
     return NextResponse.json({ ok: true, id: saved.id, createdAt: saved.created_at });

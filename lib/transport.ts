@@ -180,13 +180,69 @@ export async function buildEncryptedMessageRow(
   };
 }
 
+export interface DecryptedMessageItem {
+  kind: "message";
+  message: ChatMessage;
+  partnerName?: string;
+}
+
+export interface DecryptedReactionItem {
+  kind: "reaction";
+  targetId: string;
+  sender: Role;
+  emoji: string;
+}
+
+const reactionDecryptCache = new Map<
+  string,
+  { ciphertext: string; parsed: DecryptedReactionItem }
+>();
+
+export async function reactionRowId(
+  targetMessageId: string,
+  role: Role
+): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    `little-space-react-v1:${targetMessageId}:${role}`
+  );
+  const buf = new Uint8Array(bytes.byteLength);
+  buf.set(bytes);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", buf.buffer)
+  );
+  const hex = Array.from(digest.slice(0, 16), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(
+    13,
+    16
+  )}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export async function decryptEncryptedRow(
   code: string,
   row: EncryptedServerRow,
   myRole: Role
-): Promise<{ message: ChatMessage; partnerName?: string } | null> {
+): Promise<DecryptedMessageItem | null> {
+  const item = await decryptAnyServerRow(code, row, myRole);
+  return item && item.kind === "message" ? item : null;
+}
+
+export async function decryptAnyServerRow(
+  code: string,
+  row: EncryptedServerRow,
+  myRole: Role
+): Promise<DecryptedMessageItem | DecryptedReactionItem | null> {
+  const cachedReaction = reactionDecryptCache.get(row.id);
+  if (cachedReaction && cachedReaction.ciphertext === row.ciphertext) {
+    return cachedReaction.parsed;
+  }
+
   try {
     const plain = JSON.parse(await decryptMessage(code, row.ciphertext)) as {
+      kind?: string;
+      targetId?: string;
+      emoji?: string;
       id?: string;
       text?: string;
       sender?: Role;
@@ -198,7 +254,22 @@ export async function decryptEncryptedRow(
       callMeta?: CallLogMeta;
     };
 
-    const sender = plain.sender === "B" ? "B" : "A";
+    const sender: Role = plain.sender === "B" ? "B" : "A";
+
+    if (plain.kind === "reaction" && typeof plain.targetId === "string") {
+      const parsed: DecryptedReactionItem = {
+        kind: "reaction",
+        targetId: plain.targetId,
+        sender,
+        emoji: typeof plain.emoji === "string" ? plain.emoji : "",
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
     const partnerName =
       sender !== myRole &&
       typeof plain.senderName === "string" &&
@@ -207,6 +278,7 @@ export async function decryptEncryptedRow(
         : undefined;
 
     return {
+      kind: "message",
       partnerName,
       message: {
         id: plain.id || row.id,
@@ -289,27 +361,114 @@ export async function fetchRoomMessages(
     messages: EncryptedServerRow[];
   };
 
-  const messages: ChatMessage[] = [];
+  const messagesMap = new Map<string, ChatMessage>();
+  const reactionsByTarget = new Map<string, Partial<Record<Role, string>>>();
   let partnerName: string | undefined;
 
   for (const row of data.messages) {
     const existing = knownMessages?.get(row.id);
     if (existing) {
-      // Skip expensive WebCrypto decryption for already-decrypted messages; only sync status!
-      messages.push({
+      messagesMap.set(existing.id, {
         ...existing,
         status: row.status || existing.status,
       });
       continue;
     }
 
-    const decrypted = await decryptEncryptedRow(code, row, myRole);
+    const decrypted = await decryptAnyServerRow(code, row, myRole);
     if (!decrypted) continue;
+
+    if (decrypted.kind === "reaction") {
+      const targetMap = reactionsByTarget.get(decrypted.targetId) || {};
+      if (decrypted.emoji) {
+        targetMap[decrypted.sender] = decrypted.emoji;
+      } else {
+        delete targetMap[decrypted.sender];
+      }
+      reactionsByTarget.set(decrypted.targetId, targetMap);
+      continue;
+    }
+
     if (decrypted.partnerName) partnerName = decrypted.partnerName;
-    messages.push(decrypted.message);
+    messagesMap.set(decrypted.message.id, decrypted.message);
   }
 
-  return { messages, partnerName };
+  for (const [targetId, rxMap] of reactionsByTarget.entries()) {
+    const target = messagesMap.get(targetId);
+    if (!target) continue;
+    const hasKeys = Object.keys(rxMap).length > 0;
+    messagesMap.set(targetId, {
+      ...target,
+      reactions: hasKeys ? { ...rxMap } : undefined,
+    });
+  }
+
+  return {
+    messages: Array.from(messagesMap.values()).sort(
+      (a, b) => a.createdAt - b.createdAt
+    ),
+    partnerName,
+  };
+}
+
+export async function sendReaction(
+  code: string,
+  targetMessageId: string,
+  sender: Role,
+  emoji: string
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    reactionRowId(targetMessageId, sender),
+  ]);
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "reaction",
+      targetId: targetMessageId,
+      sender,
+      emoji,
+    })
+  );
+
+  const response = await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: false,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: Date.now(),
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Could not save reaction");
+  }
+}
+
+export async function deleteMessageOnServer(
+  code: string,
+  messageId: string,
+  mediaId?: string
+): Promise<void> {
+  const { roomId, authToken } = await roomCredentials(code);
+  const response = await fetchWithRetry("/api/messages/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomId, authToken, messageId, mediaId }),
+  });
+  if (!response.ok) {
+    throw new Error("Could not delete message");
+  }
 }
 
 export async function markMessagesStatus(
@@ -368,7 +527,38 @@ export async function uploadEncryptedImage(
   return { mediaId, iv, mime, width, height };
 }
 
-export async function downloadEncryptedImage(
+export async function uploadEncryptedAudio(
+  code: string,
+  plainBytes: Uint8Array,
+  mime: string,
+  durationSec: number
+): Promise<MediaAttachment> {
+  const { roomId, authToken } = await roomCredentials(code);
+  const mediaId = crypto.randomUUID();
+  const { iv, encrypted } = await encryptBytes(code, plainBytes);
+  const body = new Uint8Array(encrypted.byteLength);
+  body.set(encrypted);
+
+  const response = await fetchWithRetry("/api/media", {
+    method: "POST",
+    headers: {
+      "x-room-id": roomId,
+      Authorization: `Bearer ${authToken}`,
+      "x-media-id": mediaId,
+      "Content-Type": "application/octet-stream",
+    },
+    body: body.buffer,
+  });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    throw new Error(errBody?.error || "Could not upload voice note");
+  }
+
+  return { mediaId, iv, mime, durationSec };
+}
+
+export async function downloadEncryptedMediaUrl(
   code: string,
   attachment: MediaAttachment
 ): Promise<string> {
@@ -383,17 +573,19 @@ export async function downloadEncryptedImage(
     }
   );
   if (!response.ok) {
-    throw new Error("Could not load image");
+    throw new Error("Could not load media");
   }
   const encrypted = new Uint8Array(await response.arrayBuffer());
   const plain = await decryptBytes(code, attachment.iv, encrypted);
   const copy = new Uint8Array(plain.byteLength);
   copy.set(plain);
   const blob = new Blob([copy.buffer], {
-    type: attachment.mime || "image/jpeg",
+    type: attachment.mime || "application/octet-stream",
   });
   return URL.createObjectURL(blob);
 }
+
+export const downloadEncryptedImage = downloadEncryptedMediaUrl;
 
 export async function sendCallSignal(
   code: string,

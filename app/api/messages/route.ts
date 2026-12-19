@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import {
   BackendNotConfiguredError,
   listRoomMessages,
@@ -20,12 +20,13 @@ export async function POST(request: NextRequest) {
     const authToken = String(body?.authToken || "");
     const msg = body?.message;
     const notifyRecipient = Boolean(body?.notifyRecipient);
+    const allowUpsert = Boolean(body?.upsert);
 
     if (
       !msg ||
       !UUID_RE.test(String(msg.id || "")) ||
       !["A", "B"].includes(String(msg.sender || "")) ||
-      !["text", "image", "call"].includes(String(msg.msgType || "text")) ||
+      !["text", "image", "audio", "call"].includes(String(msg.msgType || "text")) ||
       typeof msg.ciphertext !== "string" ||
       msg.ciphertext.length === 0 ||
       msg.ciphertext.length > MAX_CIPHERTEXT_LEN ||
@@ -37,19 +38,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const saved = await saveRoomMessage(roomId, authToken, {
-      id: String(msg.id),
-      sender: msg.sender,
-      msgType: (msg.msgType || "text") as "text" | "image" | "call",
-      ciphertext: msg.ciphertext,
-      createdAt: Number(msg.createdAt),
-    });
+    const saved = await saveRoomMessage(
+      roomId,
+      authToken,
+      {
+        id: String(msg.id),
+        sender: msg.sender,
+        msgType: (msg.msgType || "text") as "text" | "image" | "audio" | "call",
+        ciphertext: msg.ciphertext,
+        createdAt: Number(msg.createdAt),
+      },
+      allowUpsert
+    );
 
     if (notifyRecipient) {
       const recipient: "A" | "B" = msg.sender === "A" ? "B" : "A";
-      await notifyRoomRole(roomId, authToken, recipient, "new-message").catch(
-        () => undefined
-      );
+      after(async () => {
+        await notifyRoomRole(roomId, authToken, recipient, "new-message").catch(
+          () => undefined
+        );
+      });
     }
 
     return NextResponse.json({

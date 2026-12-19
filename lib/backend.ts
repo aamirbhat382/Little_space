@@ -46,7 +46,7 @@ export interface StoredMessageRow {
   id: string;
   room_id: string;
   sender: "A" | "B";
-  msg_type: "text" | "image" | "call";
+  msg_type: "text" | "image" | "audio" | "call";
   ciphertext: string;
   status: "sent" | "delivered" | "read";
   created_at: number;
@@ -85,6 +85,7 @@ interface LocalDbState {
 const LOCAL_DIR = path.join(process.cwd(), ".local-queue");
 const LOCAL_DB_FILE = path.join(LOCAL_DIR, "db.json");
 const LOCAL_MEDIA_DIR = path.join(LOCAL_DIR, "media");
+const roomAuthCache = new Map<string, { record: RoomRecord; expiresAt: number }>();
 
 let localWriteLock: Promise<void> = Promise.resolve();
 
@@ -149,13 +150,22 @@ async function withLocalDb<T>(
 
 export async function verifyRoomAuth(
   roomId: string,
-  authToken: string
+  authToken: string,
+  bypassCache = false
 ): Promise<RoomRecord> {
   if (!ROOM_ID_RE.test(roomId) || !AUTH_TOKEN_RE.test(authToken)) {
     throw new RoomAuthError("Invalid room credentials", 400);
   }
   const mode = ensureBackend();
   const expectedHash = hashAuthToken(authToken);
+  const cacheKey = `${roomId}:${expectedHash}`;
+
+  if (!bypassCache) {
+    const cached = roomAuthCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.record;
+    }
+  }
 
   if (mode === "supabase") {
     const sb = getSupabaseAdmin();
@@ -170,7 +180,9 @@ export async function verifyRoomAuth(
     if (!safeHashEqual(data.auth_hash, expectedHash)) {
       throw new RoomAuthError("Unauthorized room access", 403);
     }
-    return data as RoomRecord;
+    const record = data as RoomRecord;
+    roomAuthCache.set(cacheKey, { record, expiresAt: Date.now() + 120_000 });
+    return record;
   }
 
   return withLocalDb((db) => {
@@ -250,7 +262,7 @@ export async function joinRoom(
   roomId: string,
   authToken: string
 ): Promise<RoomRecord> {
-  const room = await verifyRoomAuth(roomId, authToken);
+  const room = await verifyRoomAuth(roomId, authToken, true);
   if (room.sealed || room.slot_b_claimed) {
     throw new RoomAuthError(
       "This private space already has 2 members and is locked.",
@@ -299,7 +311,8 @@ export async function setRoomSealed(
   authToken: string,
   sealed: boolean
 ): Promise<RoomRecord> {
-  await verifyRoomAuth(roomId, authToken);
+  await verifyRoomAuth(roomId, authToken, true);
+  roomAuthCache.delete(`${roomId}:${hashAuthToken(authToken)}`);
   const mode = ensureBackend();
 
   if (mode === "supabase") {
@@ -364,10 +377,11 @@ export async function saveRoomMessage(
   message: {
     id: string;
     sender: "A" | "B";
-    msgType: "text" | "image" | "call";
+    msgType: "text" | "image" | "audio" | "call";
     ciphertext: string;
     createdAt: number;
-  }
+  },
+  allowUpsert = false
 ): Promise<StoredMessageRow> {
   await verifyRoomAuth(roomId, authToken);
   const mode = ensureBackend();
@@ -386,20 +400,42 @@ export async function saveRoomMessage(
 
   if (mode === "supabase") {
     const sb = getSupabaseAdmin();
-    const { data: existing } = await sb
-      .from("ls_messages")
-      .select("*")
-      .eq("id", message.id)
-      .eq("room_id", roomId)
-      .maybeSingle();
+    if (allowUpsert) {
+      const { data, error } = await sb
+        .from("ls_messages")
+        .upsert(row, { onConflict: "id" })
+        .select("*")
+        .single();
+      if (error) throw new Error(error.message);
+      return data as StoredMessageRow;
+    }
 
-    if (existing) return existing as StoredMessageRow;
-
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from("ls_messages")
       .insert(row)
       .select("*")
       .single();
+
+    // Compatibility fallback if existing DB check constraint hasn't added 'audio' yet
+    if (error && row.msg_type === "audio" && /check/i.test(error.message)) {
+      const fallback = await sb
+        .from("ls_messages")
+        .insert({ ...row, msg_type: "image" })
+        .select("*")
+        .single();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error && error.code === "23505") {
+      const { data: existing } = await sb
+        .from("ls_messages")
+        .select("*")
+        .eq("id", message.id)
+        .eq("room_id", roomId)
+        .maybeSingle();
+      if (existing) return existing as StoredMessageRow;
+    }
 
     if (error) throw new Error(error.message);
     return data as StoredMessageRow;
@@ -407,11 +443,58 @@ export async function saveRoomMessage(
 
   return withLocalDb((db) => {
     const list = db.messages[roomId] || (db.messages[roomId] = []);
-    const existing = list.find((m) => m.id === message.id);
-    if (existing) return existing;
+    const idx = list.findIndex((m) => m.id === message.id);
+    if (idx !== -1) {
+      if (allowUpsert) {
+        list[idx] = row;
+      }
+      return list[idx];
+    }
     list.push(row);
     return row;
   }, true);
+}
+
+export async function deleteRoomMessage(
+  roomId: string,
+  authToken: string,
+  messageId: string,
+  mediaId?: string
+): Promise<void> {
+  await verifyRoomAuth(roomId, authToken);
+  if (!UUID_RE.test(messageId)) {
+    throw new RoomAuthError("Invalid message identifier", 400);
+  }
+  const mode = ensureBackend();
+
+  if (mode === "supabase") {
+    const sb = getSupabaseAdmin();
+    await sb
+      .from("ls_messages")
+      .delete()
+      .eq("id", messageId)
+      .eq("room_id", roomId);
+
+    if (mediaId && UUID_RE.test(mediaId)) {
+      await sb.storage
+        .from("little-space-media")
+        .remove([`${roomId}/${mediaId}.bin`])
+        .catch(() => undefined);
+    }
+    return;
+  }
+
+  await withLocalDb((db) => {
+    const list = db.messages[roomId];
+    if (list) {
+      db.messages[roomId] = list.filter((m) => m.id !== messageId);
+    }
+  }, true);
+
+  if (mediaId && UUID_RE.test(mediaId)) {
+    const dest = path.join(LOCAL_MEDIA_DIR, roomId, `${mediaId}.bin`);
+    await rm(dest, { force: true }).catch(() => undefined);
+  }
 }
 
 export async function updateMessageStatuses(

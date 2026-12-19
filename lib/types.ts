@@ -2,7 +2,7 @@ export type Role = "A" | "B";
 
 export type MessageStatus = "sending" | "sent" | "delivered" | "read" | "failed";
 
-export type MessageKind = "text" | "image" | "call";
+export type MessageKind = "text" | "image" | "audio" | "call";
 
 export interface ReplyRef {
   id: string;
@@ -16,6 +16,7 @@ export interface MediaAttachment {
   mime: string;
   width?: number;
   height?: number;
+  durationSec?: number;
 }
 
 export interface CallLogMeta {
@@ -52,6 +53,7 @@ export interface ChatMessage {
   replyTo?: ReplyRef;
   media?: MediaAttachment;
   callMeta?: CallLogMeta;
+  reactions?: Partial<Record<Role, string>>;
 }
 
 export interface SecretData {

@@ -16,7 +16,7 @@ create table if not exists public.ls_messages (
   id uuid primary key,
   room_id text not null references public.ls_rooms(room_id) on delete cascade,
   sender text not null check (sender in ('A', 'B')),
-  msg_type text not null default 'text' check (msg_type in ('text', 'image', 'call')),
+  msg_type text not null default 'text' check (msg_type in ('text', 'image', 'audio', 'call')),
   ciphertext text not null,
   status text not null default 'sent' check (status in ('sent', 'delivered', 'read')),
   created_at bigint not null,

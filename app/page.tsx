@@ -46,6 +46,7 @@ import {
   roomFingerprint,
   roomRealtimeChannel,
   unwrapVault,
+  warmRoomCrypto,
   wrapVault,
 } from "@/lib/crypto";
 import { compressImageForEncryption } from "@/lib/image-utils";
@@ -80,6 +81,7 @@ import {
   buildEncryptedMessageRow,
   createSpaceOnServer,
   decryptEncryptedRow,
+  deleteMessageOnServer,
   fetchCallSignals,
   fetchPushConfig,
   fetchRoomMessages,
@@ -88,9 +90,11 @@ import {
   markMessagesStatus,
   sendCallSignal,
   sendEncryptedMessage,
+  sendReaction,
   setRoomSealOnServer,
   subscribeMailboxPush,
   unsubscribeMailboxPush,
+  uploadEncryptedAudio,
   uploadEncryptedImage,
   type CallSignalPayload,
   type EncryptedServerRow,
@@ -179,6 +183,7 @@ export default function Home() {
 
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [callSignals, setCallSignals] = useState<CallSignalPayload[]>([]);
+  const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(null);
 
   const [disguiseConfig, setDisguiseConfig] = useState<DisguiseConfig>({
     decoyPinHash: "",
@@ -459,6 +464,23 @@ export default function Home() {
     []
   );
 
+  const broadcastEncryptedRow = useCallback(
+    async (row: EncryptedServerRow) => {
+      const ch = realtimeChannelRef.current;
+      if (!ch) return;
+      try {
+        await ch.send({
+          type: "broadcast",
+          event: "msg",
+          payload: { row, sender: profileRef.current?.role },
+        });
+      } catch {
+        // DB sync fallback handles delivery
+      }
+    },
+    []
+  );
+
   const retryFailedMessages = useCallback(async () => {
     const activeSecret = secretRef.current;
     const activeProfile = profileRef.current;
@@ -531,6 +553,7 @@ export default function Home() {
       }
 
       const currentMap = new Map(knownMap);
+      const serverIds = new Set(serverMsgs.map((s) => s.id));
       const newlyArrivedPartner: ChatMessage[] = [];
       const toMarkDelivered: string[] = [];
       const toMarkRead: string[] = [];
@@ -542,6 +565,20 @@ export default function Home() {
 
       let changed = false;
 
+      // Remove messages that were unsent/deleted on the server by either device
+      const deleteGraceCutoff = Date.now() - 4000;
+      for (const [id, local] of currentMap.entries()) {
+        if (
+          !serverIds.has(id) &&
+          local.status !== "sending" &&
+          local.status !== "failed" &&
+          local.createdAt < deleteGraceCutoff
+        ) {
+          currentMap.delete(id);
+          changed = true;
+        }
+      }
+
       for (const srv of serverMsgs) {
         const local = currentMap.get(srv.id);
         if (!local) {
@@ -550,16 +587,20 @@ export default function Home() {
             newlyArrivedPartner.push(srv);
           }
           currentMap.set(srv.id, srv);
-        } else if (
-          srv.sender === activeProfile.role &&
-          local.status !== srv.status &&
-          local.status !== "sending"
-        ) {
-          changed = true;
-          currentMap.set(srv.id, { ...local, status: srv.status });
-        } else if (srv.sender !== activeProfile.role && local.status !== srv.status) {
-          changed = true;
-          currentMap.set(srv.id, { ...local, status: srv.status });
+        } else {
+          const nextStatus =
+            local.status === "sending" ? local.status : srv.status;
+          const reactionsChanged =
+            JSON.stringify(local.reactions || {}) !==
+            JSON.stringify(srv.reactions || {});
+          if (local.status !== nextStatus || reactionsChanged) {
+            changed = true;
+            currentMap.set(srv.id, {
+              ...local,
+              status: nextStatus,
+              reactions: srv.reactions,
+            });
+          }
         }
 
         if (srv.sender !== activeProfile.role) {
@@ -701,15 +742,19 @@ export default function Home() {
         });
 
         ch.on("broadcast", { event: "msg" }, async (msg) => {
-          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          if (msg.payload?.sender === profile.role) return;
           try {
-            const payload = JSON.parse(
-              await decryptMessage(secret.code, String(msg.payload.cipher))
-            ) as { row?: EncryptedServerRow };
-            if (!payload.row) return;
+            let row = msg.payload?.row as EncryptedServerRow | undefined;
+            if (!row && msg.payload?.cipher) {
+              const payload = JSON.parse(
+                await decryptMessage(secret.code, String(msg.payload.cipher))
+              ) as { row?: EncryptedServerRow };
+              row = payload.row;
+            }
+            if (!row) return;
             const decrypted = await decryptEncryptedRow(
               secret.code,
-              payload.row,
+              row,
               profile.role
             );
             if (!decrypted) return;
@@ -730,13 +775,7 @@ export default function Home() {
             const nextStatus = activelyViewingChat ? "read" : "delivered";
             const finalMsg: ChatMessage = { ...incoming, status: nextStatus };
 
-            setPartnerTyping(false);
-            await commitMessages(
-              (prev) =>
-                [...prev, finalMsg].sort((a, b) => a.createdAt - b.createdAt),
-              "immediate"
-            );
-
+            // Acknowledge immediately over Realtime before writing IndexedDB!
             void broadcastEvent("msg-ack", {
               deliveredIds: activelyViewingChat ? [] : [incoming.id],
               readIds: activelyViewingChat ? [incoming.id] : [],
@@ -747,6 +786,13 @@ export default function Home() {
               activelyViewingChat ? [] : [incoming.id],
               activelyViewingChat ? [incoming.id] : []
             ).catch(() => undefined);
+
+            setPartnerTyping(false);
+            await commitMessages(
+              (prev) =>
+                [...prev, finalMsg].sort((a, b) => a.createdAt - b.createdAt),
+              "debounced"
+            );
 
             if (
               incoming.msgType !== "call" &&
@@ -799,6 +845,56 @@ export default function Home() {
           }
         });
 
+        ch.on("broadcast", { event: "msg-react" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as {
+              targetId?: string;
+              sender?: "A" | "B";
+              emoji?: string;
+            };
+            if (!payload.targetId || !payload.sender) return;
+            const reactSender = payload.sender;
+            const nextEmoji = typeof payload.emoji === "string" ? payload.emoji : "";
+
+            await commitMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== payload.targetId) return m;
+                const nextReactions = { ...(m.reactions || {}) };
+                if (nextEmoji) nextReactions[reactSender] = nextEmoji;
+                else delete nextReactions[reactSender];
+                return {
+                  ...m,
+                  reactions:
+                    Object.keys(nextReactions).length > 0
+                      ? nextReactions
+                      : undefined,
+                };
+              })
+            );
+          } catch {
+            // Ignore malformed reaction broadcast
+          }
+        });
+
+        ch.on("broadcast", { event: "msg-delete" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as { id?: string };
+            if (!payload.id) return;
+            await commitMessages(
+              (prev) => prev.filter((m) => m.id !== payload.id),
+              "immediate"
+            );
+          } catch {
+            // Ignore malformed delete broadcast
+          }
+        });
+
         ch.on("broadcast", { event: "sync" }, () => {
           void refreshMessages();
         });
@@ -845,7 +941,8 @@ export default function Home() {
 
         ch.subscribe(async (status) => {
           if (status === "SUBSCRIBED") {
-            await ch.track({ role: profile.role, at: Date.now() });
+            void ch.track({ role: profile.role, at: Date.now() });
+            void refreshMessages();
           }
         });
       });
@@ -1011,6 +1108,7 @@ export default function Home() {
 
   const openUnlockedSession = useCallback(async (rawSecretJson: string) => {
     const data = JSON.parse(rawSecretJson) as SecretData;
+    warmRoomCrypto(data.code);
     const fp = await roomFingerprint(data.code);
     const nextProfile: LocalProfile = {
       role: data.role,
@@ -1216,6 +1314,7 @@ export default function Home() {
         role: "A",
         nickname: nickname.trim() || "Me",
       };
+      warmRoomCrypto(code);
       const rawPayload = JSON.stringify(data);
       const encrypted = await wrapVault(setupPin, rawPayload);
       await setVault(encrypted);
@@ -1269,6 +1368,7 @@ export default function Home() {
         role: "B",
         nickname: nickname.trim() || "Me",
       };
+      warmRoomCrypto(code);
       const rawPayloadB = JSON.stringify(data);
       const encrypted = await wrapVault(setupPin, rawPayloadB);
       await setVault(encrypted);
@@ -1331,7 +1431,7 @@ export default function Home() {
           activeProfile.nickname
         );
         // Fire Realtime WebSocket packet and durable DB write simultaneously for instant delivery
-        void broadcastEvent("msg", { row });
+        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           message,
@@ -1361,7 +1461,7 @@ export default function Home() {
         );
       }
     },
-    [broadcastEvent, busy, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+    [broadcastEncryptedRow, busy, commitMessages, replyingTo, scrollToBottom, showTempNotice]
   );
 
   const handleImagePicked = useCallback(
@@ -1403,7 +1503,7 @@ export default function Home() {
           message,
           activeProfile.nickname
         );
-        void broadcastEvent("msg", { row });
+        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           message,
@@ -1429,7 +1529,135 @@ export default function Home() {
         setUploadingMedia(false);
       }
     },
-    [broadcastEvent, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+    [broadcastEncryptedRow, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+  );
+
+  const handleAudioRecorded = useCallback(
+    async (bytes: Uint8Array, mime: string, durationSec: number) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+
+      setUploadingMedia(true);
+      try {
+        const attachment = await uploadEncryptedAudio(
+          activeSecret.code,
+          bytes,
+          mime,
+          durationSec
+        );
+        const id = crypto.randomUUID();
+        const message: ChatMessage = {
+          id,
+          text: "",
+          sender: activeProfile.role,
+          msgType: "audio",
+          createdAt: Date.now(),
+          status: "sending",
+          replyTo: replyingTo || undefined,
+          media: attachment,
+        };
+        setReplyingTo(null);
+
+        await commitMessages((prev) => [...prev, message], "debounced");
+        window.requestAnimationFrame(() => scrollToBottom(true));
+
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          message,
+          activeProfile.nickname
+        );
+        void broadcastEncryptedRow(row);
+        await sendEncryptedMessage(
+          activeSecret.code,
+          message,
+          activeProfile.nickname,
+          row
+        );
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                : m
+            ),
+          "debounced"
+        );
+      } catch (err) {
+        showTempNotice(
+          err instanceof Error ? err.message : "Could not send voice note.",
+          3500
+        );
+      } finally {
+        setUploadingMedia(false);
+      }
+    },
+    [broadcastEncryptedRow, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+  );
+
+  const toggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+
+      const target = messagesRef.current.find((m) => m.id === messageId);
+      if (!target) return;
+      const currentMine = target.reactions?.[activeProfile.role] || "";
+      const nextEmoji = currentMine === emoji ? "" : emoji;
+
+      await commitMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          const nextReactions = { ...(m.reactions || {}) };
+          if (nextEmoji) nextReactions[activeProfile.role] = nextEmoji;
+          else delete nextReactions[activeProfile.role];
+          return {
+            ...m,
+            reactions:
+              Object.keys(nextReactions).length > 0 ? nextReactions : undefined,
+          };
+        })
+      );
+
+      void broadcastEvent("msg-react", {
+        targetId: messageId,
+        sender: activeProfile.role,
+        emoji: nextEmoji,
+      });
+      void sendReaction(
+        activeSecret.code,
+        messageId,
+        activeProfile.role,
+        nextEmoji
+      ).catch(() => undefined);
+    },
+    [broadcastEvent, commitMessages]
+  );
+
+  const unsendMessage = useCallback(
+    async (message: ChatMessage) => {
+      const activeSecret = secretRef.current;
+      if (!activeSecret) return;
+
+      await commitMessages(
+        (prev) => prev.filter((m) => m.id !== message.id),
+        "immediate"
+      );
+      void broadcastEvent("msg-delete", { id: message.id });
+
+      try {
+        await deleteMessageOnServer(
+          activeSecret.code,
+          message.id,
+          message.media?.mediaId
+        );
+      } catch {
+        showTempNotice("Removed locally; server sync will retry.");
+      }
+    },
+    [broadcastEvent, commitMessages, showTempNotice]
   );
 
   const retryMessage = useCallback(
@@ -1456,7 +1684,7 @@ export default function Home() {
           message,
           activeProfile.nickname
         );
-        void broadcastEvent("msg", { row });
+        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           message,
@@ -1487,7 +1715,7 @@ export default function Home() {
         retryingIdsRef.current.delete(message.id);
       }
     },
-    [broadcastEvent, commitMessages, showTempNotice]
+    [broadcastEncryptedRow, commitMessages, showTempNotice]
   );
 
   function startCall(callType: "audio" | "video") {
@@ -1536,7 +1764,7 @@ export default function Home() {
           logMsg,
           activeProfile.nickname
         );
-        void broadcastEvent("msg", { row });
+        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           logMsg,
@@ -2396,6 +2624,7 @@ export default function Home() {
                     code={secret.code}
                     dark={dark}
                     mutedClass={muted}
+                    menuOpen={openMenuMessageId === message.id}
                     cachedMediaUrl={
                       message.media
                         ? mediaUrlCacheRef.current.get(message.media.mediaId)
@@ -2405,6 +2634,9 @@ export default function Home() {
                     onPreviewImage={setPreviewImageUrl}
                     onReply={setReplyingTo}
                     onRetry={(msg) => void retryMessage(msg)}
+                    onReact={(id, emoji) => void toggleReaction(id, emoji)}
+                    onUnsend={(msg) => void unsendMessage(msg)}
+                    onToggleMenu={setOpenMenuMessageId}
                   />
                 );
               })}
@@ -2446,7 +2678,11 @@ export default function Home() {
               onPickImage={(file, caption) =>
                 void handleImagePicked(file, caption)
               }
+              onSendAudio={(bytes, mime, dur) =>
+                void handleAudioRecorded(bytes, mime, dur)
+              }
               onMediaPickerOpen={handleMediaPickerOpen}
+              onMicError={(msg) => showTempNotice(msg, 3200)}
             />
           </section>
         )}
