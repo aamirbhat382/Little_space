@@ -1,4 +1,10 @@
 {
-  "/_not-found/page": "app/_not-found/page.js",
+  "/api/health/route": "app/api/health/route.js",
+  "/api/push/config/route": "app/api/push/config/route.js",
+  "/api/calls/route": "app/api/calls/route.js",
+  "/api/room/status/route": "app/api/room/status/route.js",
+  "/api/messages/route": "app/api/messages/route.js",
+  "/manifest.webmanifest/route": "app/manifest.webmanifest/route.js",
+  "/api/messages/status/route": "app/api/messages/status/route.js",
   "/page": "app/page.js"
 }

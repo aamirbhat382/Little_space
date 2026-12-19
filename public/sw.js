@@ -51,6 +51,15 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
+      let payload = {};
+      try {
+        payload = event.data ? event.data.json() : {};
+      } catch {
+        payload = {};
+      }
+
+      const isCall = payload && payload.type === "incoming-call";
+
       const windowClients = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -61,7 +70,9 @@ self.addEventListener("push", (event) => {
       );
 
       for (const client of windowClients) {
-        client.postMessage({ type: "ls-push-received" });
+        client.postMessage({
+          type: isCall ? "ls-call-received" : "ls-push-received",
+        });
       }
 
       if (hasVisibleClient) {
@@ -70,10 +81,10 @@ self.addEventListener("push", (event) => {
 
       // Never include message plaintext or sender identity in push notifications.
       await self.registration.showNotification("Little Space", {
-        body: "You have a new note waiting.",
+        body: isCall ? "Incoming private call." : "You have a new note waiting.",
         icon: "/icons/icon-192.png",
         badge: "/icons/icon-192.png",
-        tag: "little-space-new-note",
+        tag: isCall ? "little-space-call" : "little-space-new-note",
         renotify: true,
         data: { url: "/" },
       });

@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  getVapidConfig,
-  isValidPushSubscription,
-  removePushSubscription,
-  savePushSubscription,
-} from "@/lib/push";
-import { StorageNotConfiguredError, TOKEN_RE } from "@/lib/server-queue";
+  BackendNotConfiguredError,
+  removeRoomPushSubscription,
+  RoomAuthError,
+  saveRoomPushSubscription,
+} from "@/lib/backend";
+import { getVapidConfig, isValidPushSubscription } from "@/lib/push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,21 +21,26 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const token = String(body?.token || "");
+    const roomId = String(body?.roomId || "");
+    const authToken = String(body?.authToken || "");
+    const role = body?.role;
     const subscription = body?.subscription;
 
-    if (!TOKEN_RE.test(token) || !isValidPushSubscription(subscription)) {
+    if (!["A", "B"].includes(String(role || "")) || !isValidPushSubscription(subscription)) {
       return NextResponse.json(
         { error: "Invalid push subscription request" },
         { status: 400 }
       );
     }
 
-    await savePushSubscription(token, subscription);
+    await saveRoomPushSubscription(roomId, authToken, role, subscription);
     return NextResponse.json({ ok: true });
   } catch (error) {
-    if (error instanceof StorageNotConfiguredError) {
+    if (error instanceof BackendNotConfiguredError) {
       return NextResponse.json({ error: error.message }, { status: 503 });
+    }
+    if (error instanceof RoomAuthError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
     }
     console.error("push subscribe failed", error);
     return NextResponse.json(
@@ -48,17 +53,22 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const body = await request.json();
-    const token = String(body?.token || "");
+    const roomId = String(body?.roomId || "");
+    const authToken = String(body?.authToken || "");
+    const role = body?.role;
     const endpoint = typeof body?.endpoint === "string" ? body.endpoint : undefined;
 
-    if (!TOKEN_RE.test(token)) {
-      return NextResponse.json({ error: "Invalid mailbox token" }, { status: 400 });
+    if (!["A", "B"].includes(String(role || ""))) {
+      return NextResponse.json({ error: "Invalid device role" }, { status: 400 });
     }
 
-    await removePushSubscription(token, endpoint);
+    await removeRoomPushSubscription(roomId, authToken, role, endpoint);
     return NextResponse.json({ ok: true });
   } catch (error) {
-    if (error instanceof StorageNotConfiguredError) {
+    if (error instanceof BackendNotConfiguredError) {
+      return NextResponse.json({ error: error.message }, { status: 503 });
+    }
+    if (error instanceof RoomAuthError) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }
     console.error("push unsubscribe failed", error);

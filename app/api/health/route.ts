@@ -1,19 +1,22 @@
 import { NextResponse } from "next/server";
-import { getStorageMode } from "@/lib/server-queue";
+import { getBackendMode } from "@/lib/backend";
+import { getVapidConfig } from "@/lib/push";
+import { getSupabaseKeyError } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const storageMode = getStorageMode();
+  const keyError = getSupabaseKeyError();
+  const backendMode = keyError ? "invalid-key" : getBackendMode();
   return NextResponse.json(
     {
-      ok: true,
-      storageConfigured: storageMode !== "unconfigured",
-      storageMode,
-      pushConfigured: Boolean(
-        process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY
-      ),
+      ok: !keyError,
+      storageConfigured: backendMode !== "unconfigured" && !keyError,
+      storageMode: backendMode,
+      realtimeConfigured: backendMode === "supabase",
+      pushConfigured: getVapidConfig().configured,
+      ...(keyError ? { error: keyError } : {}),
     },
     { headers: { "Cache-Control": "no-store, max-age=0" } }
   );

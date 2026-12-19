@@ -1,9 +1,36 @@
 export type Role = "A" | "B";
 
-export type MessageStatus = "sending" | "sent" | "delivered" | "failed";
+export type MessageStatus = "sending" | "sent" | "delivered" | "read" | "failed";
+
+export type MessageKind = "text" | "image" | "call";
+
+export interface ReplyRef {
+  id: string;
+  sender: Role;
+  preview: string;
+}
+
+export interface MediaAttachment {
+  mediaId: string;
+  iv: string;
+  mime: string;
+  width?: number;
+  height?: number;
+}
+
+export interface CallLogMeta {
+  callType: "audio" | "video";
+  outcome: "completed" | "missed" | "declined";
+  durationSec?: number;
+}
 
 export interface Vault {
   salt: string;
+  iv: string;
+  data: string;
+}
+
+export interface GestureVault {
   iv: string;
   data: string;
 }
@@ -18,8 +45,12 @@ export interface ChatMessage {
   id: string;
   text: string;
   sender: Role;
+  msgType: MessageKind;
   createdAt: number;
   status: MessageStatus;
+  replyTo?: ReplyRef;
+  media?: MediaAttachment;
+  callMeta?: CallLogMeta;
 }
 
 export interface SecretData {
@@ -31,4 +62,18 @@ export interface SecretData {
 export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
+}
+
+export interface DecoyNote {
+  id: string;
+  title: string;
+  body: string;
+  updatedAt: number;
+}
+
+export interface DisguiseConfig {
+  decoyPinHash: string;
+  fakeAiPinHash: string;
+  anyWrongPinOpensDecoy: boolean;
+  gestureUnlockEnabled: boolean;
 }

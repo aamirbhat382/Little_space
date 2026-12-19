@@ -1,126 +1,118 @@
-import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { notifyMailboxSubscriber } from "@/lib/push";
 import {
-  deleteQueueObjects,
-  listQueueObjects,
-  mailboxPrefix,
-  putQueueObject,
-  readQueueObject,
-  StorageNotConfiguredError,
-  TOKEN_RE,
-} from "@/lib/server-queue";
+  BackendNotConfiguredError,
+  listRoomMessages,
+  RoomAuthError,
+  saveRoomMessage,
+  UUID_RE,
+} from "@/lib/backend";
+import { notifyRoomRole } from "@/lib/push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_PACKET_CIPHERTEXT_LENGTH = 24000;
-const MAX_EXPIRY_MS = 14 * 24 * 60 * 60 * 1000;
-
-interface StoredPacket {
-  id: string;
-  sender: "A" | "B";
-  createdAt: number;
-  expiresAt: number;
-  ciphertext: string;
-}
+const MAX_CIPHERTEXT_LEN = 32000;
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const token = String(body?.token || "");
-    const packet = body?.packet;
+    const roomId = String(body?.roomId || "");
+    const authToken = String(body?.authToken || "");
+    const msg = body?.message;
     const notifyRecipient = Boolean(body?.notifyRecipient);
 
     if (
-      !TOKEN_RE.test(token) ||
-      !packet ||
-      typeof packet.ciphertext !== "string" ||
-      packet.ciphertext.length === 0 ||
-      packet.ciphertext.length > MAX_PACKET_CIPHERTEXT_LENGTH ||
-      !["A", "B"].includes(packet.sender) ||
-      typeof packet.id !== "string" ||
-      packet.id.length === 0 ||
-      packet.id.length > 128 ||
-      !Number.isFinite(packet.createdAt) ||
-      !Number.isFinite(packet.expiresAt)
+      !msg ||
+      !UUID_RE.test(String(msg.id || "")) ||
+      !["A", "B"].includes(String(msg.sender || "")) ||
+      !["text", "image", "call"].includes(String(msg.msgType || "text")) ||
+      typeof msg.ciphertext !== "string" ||
+      msg.ciphertext.length === 0 ||
+      msg.ciphertext.length > MAX_CIPHERTEXT_LEN ||
+      !Number.isFinite(msg.createdAt)
     ) {
-      return NextResponse.json({ error: "Invalid message packet" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid encrypted message payload" },
+        { status: 400 }
+      );
     }
 
-    const now = Date.now();
-    const normalizedPacket: StoredPacket = {
-      id: packet.id,
-      sender: packet.sender,
-      createdAt: Number(packet.createdAt),
-      expiresAt: Math.min(Number(packet.expiresAt), now + MAX_EXPIRY_MS),
-      ciphertext: packet.ciphertext,
-    };
-
-    // Deterministic packet ID hash prevents duplicate blobs when the client retries an upload.
-    const idHash = createHash("sha256").update(normalizedPacket.id).digest("hex").slice(0, 24);
-    const key = `${mailboxPrefix(token)}/${idHash}.json`;
-
-    // Only ciphertext is written. Never log packet contents or blob URLs.
-    await putQueueObject(key, normalizedPacket);
+    const saved = await saveRoomMessage(roomId, authToken, {
+      id: String(msg.id),
+      sender: msg.sender,
+      msgType: (msg.msgType || "text") as "text" | "image" | "call",
+      ciphertext: msg.ciphertext,
+      createdAt: Number(msg.createdAt),
+    });
 
     if (notifyRecipient) {
-      await notifyMailboxSubscriber(token).catch(() => undefined);
+      const recipient: "A" | "B" = msg.sender === "A" ? "B" : "A";
+      await notifyRoomRole(roomId, authToken, recipient, "new-message").catch(
+        () => undefined
+      );
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      message: {
+        id: saved.id,
+        sender: saved.sender,
+        msgType: saved.msg_type,
+        status: saved.status,
+        createdAt: saved.created_at,
+      },
+    });
   } catch (error) {
-    if (error instanceof StorageNotConfiguredError) {
+    if (error instanceof BackendNotConfiguredError) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }
-    console.error("queue write failed", error);
-    return NextResponse.json({ error: "Could not queue message" }, { status: 500 });
+    if (error instanceof RoomAuthError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    console.error("message write failed", error);
+    return NextResponse.json(
+      { error: "Could not save message" },
+      { status: 500 }
+    );
   }
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const authorization = request.headers.get("authorization") || "";
-    const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+    const roomId = request.headers.get("x-room-id") || "";
+    const auth = request.headers.get("authorization") || "";
+    const authToken = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    const afterParam = Number(request.nextUrl.searchParams.get("after") || "0");
+    const afterMs = Number.isFinite(afterParam) && afterParam > 0 ? afterParam : 0;
 
-    if (!TOKEN_RE.test(token)) {
-      return NextResponse.json({ error: "Invalid mailbox token" }, { status: 400 });
-    }
-
-    const prefix = `${mailboxPrefix(token)}/`;
-    const objects = await listQueueObjects(prefix);
-    const now = Date.now();
-    const expiredUrls: string[] = [];
-
-    const readResults = await Promise.all(
-      objects.map(async (obj) => {
-          const packet = await readQueueObject<StoredPacket>(obj);
-          if (!packet) return null;
-          if (Number(packet.expiresAt) > 0 && Number(packet.expiresAt) < now) {
-            expiredUrls.push(obj.url);
-            return null;
-          }
-          return { url: obj.url, key: obj.pathname, packet };
-        })
-    );
-
-    if (expiredUrls.length > 0) {
-      await deleteQueueObjects(expiredUrls).catch(() => undefined);
-    }
-
-    const validMessages = readResults
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-      .sort((a, b) => a.packet.createdAt - b.packet.createdAt);
+    const rows = await listRoomMessages(roomId, authToken, afterMs);
 
     return NextResponse.json(
-      { messages: validMessages },
+      {
+        messages: rows.map((row) => ({
+          id: row.id,
+          sender: row.sender,
+          msgType: row.msg_type,
+          ciphertext: row.ciphertext,
+          status: row.status,
+          createdAt: row.created_at,
+          deliveredAt: row.delivered_at,
+          readAt: row.read_at,
+        })),
+      },
       { headers: { "Cache-Control": "no-store, max-age=0" } }
     );
   } catch (error) {
-    if (error instanceof StorageNotConfiguredError) {
+    if (error instanceof BackendNotConfiguredError) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }
-    console.error("queue read failed", error);
-    return NextResponse.json({ error: "Could not read message queue" }, { status: 500 });
+    if (error instanceof RoomAuthError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    console.error("message read failed", error);
+    return NextResponse.json(
+      { error: "Could not fetch messages" },
+      { status: 500 }
+    );
   }
 }

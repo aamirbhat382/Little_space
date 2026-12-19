@@ -2,9 +2,8 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 const roomKeyCache = new Map<string, Promise<CryptoKey>>();
-const mailboxTokenCache = new Map<string, Promise<string>>();
+const hmacCache = new Map<string, Promise<string>>();
 
-// Fix TypeScript Uint8Array / BufferSource compatibility
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -13,7 +12,7 @@ function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 export function clearCryptoCache(): void {
   roomKeyCache.clear();
-  mailboxTokenCache.clear();
+  hmacCache.clear();
 }
 
 export function randomCode(): string {
@@ -41,6 +40,10 @@ export function fromBase64Url(value: string): Uint8Array {
   );
 
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function deriveRoomKey(code: string): Promise<CryptoKey> {
@@ -74,6 +77,36 @@ async function deriveRoomKey(code: string): Promise<CryptoKey> {
   });
 
   roomKeyCache.set(code, promise);
+  return promise;
+}
+
+async function hmacLabel(code: string, label: string): Promise<string> {
+  const cacheKey = `${label}:${code}`;
+  const cached = hmacCache.get(cacheKey);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      asArrayBuffer(enc.encode(code)),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+
+    const signature = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      asArrayBuffer(enc.encode(label))
+    );
+
+    return toBase64Url(new Uint8Array(signature));
+  })().catch((err) => {
+    hmacCache.delete(cacheKey);
+    throw err;
+  });
+
+  hmacCache.set(cacheKey, promise);
   return promise;
 }
 
@@ -123,6 +156,37 @@ export async function decryptMessage(
   );
 
   return dec.decode(plain);
+}
+
+export async function encryptBytes(
+  code: string,
+  plainBytes: Uint8Array
+): Promise<{ iv: string; encrypted: Uint8Array }> {
+  const key = await deriveRoomKey(code);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: asArrayBuffer(iv) },
+    key,
+    asArrayBuffer(plainBytes)
+  );
+  return {
+    iv: toBase64Url(iv),
+    encrypted: new Uint8Array(cipher),
+  };
+}
+
+export async function decryptBytes(
+  code: string,
+  iv: string,
+  encrypted: Uint8Array
+): Promise<Uint8Array> {
+  const key = await deriveRoomKey(code);
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: asArrayBuffer(fromBase64Url(iv)) },
+    key,
+    asArrayBuffer(encrypted)
+  );
+  return new Uint8Array(plain);
 }
 
 async function deriveWrappingKey(
@@ -198,33 +262,24 @@ export async function mailboxToken(
   code: string,
   recipient: "A" | "B"
 ): Promise<string> {
-  const cacheKey = `${recipient}:${code}`;
-  const cached = mailboxTokenCache.get(cacheKey);
-  if (cached) return cached;
+  return hmacLabel(code, `little-space-mailbox-${recipient}-v1`);
+}
 
-  const promise = (async () => {
-    const key = await crypto.subtle.importKey(
-      "raw",
-      asArrayBuffer(enc.encode(code)),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"]
-    );
+export async function roomServerId(code: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    asArrayBuffer(enc.encode(`little-space-room-id-v2:${code}`))
+  );
+  return toHex(new Uint8Array(digest));
+}
 
-    const signature = await crypto.subtle.sign(
-      "HMAC",
-      key,
-      asArrayBuffer(enc.encode(`little-space-mailbox-${recipient}-v1`))
-    );
+export async function roomAuthToken(code: string): Promise<string> {
+  return hmacLabel(code, "little-space-auth-v2");
+}
 
-    return toBase64Url(new Uint8Array(signature));
-  })().catch((err) => {
-    mailboxTokenCache.delete(cacheKey);
-    throw err;
-  });
-
-  mailboxTokenCache.set(cacheKey, promise);
-  return promise;
+export async function roomRealtimeChannel(code: string): Promise<string> {
+  const tag = await hmacLabel(code, "little-space-rt-v2");
+  return `ls-${tag}`;
 }
 
 export async function roomFingerprint(code: string): Promise<string> {

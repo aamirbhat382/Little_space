@@ -1,10 +1,47 @@
-import { decryptMessage, encryptMessage } from "./crypto";
-import type { ChatMessage, LocalProfile, MessageStatus, RoomPrefs, Vault } from "./types";
+import {
+  decryptMessage,
+  encryptMessage,
+  fromBase64Url,
+  toBase64Url,
+} from "./crypto";
+import type {
+  ChatMessage,
+  DecoyNote,
+  DisguiseConfig,
+  GestureVault,
+  LocalProfile,
+  MessageStatus,
+  RoomPrefs,
+  Vault,
+} from "./types";
 
 const DB_NAME = "little-space-local";
-const VERSION = 2;
+const VERSION = 3;
 
 const writeQueues = new Map<string, Promise<void>>();
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+const DEFAULT_DECOY_NOTES: DecoyNote[] = [
+  {
+    id: "decoy-1",
+    title: "Weekly groceries",
+    body: "Milk, sourdough bread, avocados, green tea, almonds, tomatoes, olive oil.",
+    updatedAt: Date.now() - 86400000 * 2,
+  },
+  {
+    id: "decoy-2",
+    title: "Book quotes",
+    body: "\"How we spend our days is, of course, how we spend our lives.\" — Annie Dillard",
+    updatedAt: Date.now() - 86400000,
+  },
+  {
+    id: "decoy-3",
+    title: "Weekend reminders",
+    body: "Water plants on Sunday morning, clean desk, pick up dry cleaning.",
+    updatedAt: Date.now() - 3600000 * 5,
+  },
+];
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -13,6 +50,7 @@ function openDb(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains("vault")) db.createObjectStore("vault");
       if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages");
+      if (!db.objectStoreNames.contains("keys")) db.createObjectStore("keys");
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -20,17 +58,24 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 function normalizeStatus(status: unknown): MessageStatus {
-  if (status === "sent" || status === "delivered" || status === "failed") {
+  if (
+    status === "sent" ||
+    status === "delivered" ||
+    status === "read" ||
+    status === "failed"
+  ) {
     return status;
   }
-  // Any message still marked "sending" or legacy "pending" after a reload did not finish uploading.
   return "failed";
 }
 
 export async function getVault(): Promise<Vault | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const request = db.transaction("vault", "readonly").objectStore("vault").get("main");
+    const request = db
+      .transaction("vault", "readonly")
+      .objectStore("vault")
+      .get("main");
     request.onsuccess = () => resolve((request.result as Vault) ?? null);
     request.onerror = () => reject(request.error);
   });
@@ -46,12 +91,80 @@ export async function setVault(vault: Vault): Promise<void> {
   });
 }
 
+export async function saveGestureVaultPayload(payload: string): Promise<void> {
+  const key = await crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    enc.encode(payload)
+  );
+  const gVault: GestureVault = {
+    iv: toBase64Url(iv),
+    data: toBase64Url(new Uint8Array(encrypted)),
+  };
+
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(["keys", "vault"], "readwrite");
+    tx.objectStore("keys").put(key, "gesture");
+    tx.objectStore("vault").put(gVault, "gesture");
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function unlockGestureVaultPayload(): Promise<string | null> {
+  const db = await openDb();
+  const [key, gVault] = await new Promise<[CryptoKey | null, GestureVault | null]>(
+    (resolve, reject) => {
+      const tx = db.transaction(["keys", "vault"], "readonly");
+      const kReq = tx.objectStore("keys").get("gesture");
+      const vReq = tx.objectStore("vault").get("gesture");
+      let k: CryptoKey | null = null;
+      let v: GestureVault | null = null;
+      kReq.onsuccess = () => {
+        k = (kReq.result as CryptoKey) ?? null;
+      };
+      vReq.onsuccess = () => {
+        v = (vReq.result as GestureVault) ?? null;
+      };
+      tx.oncomplete = () => resolve([k, v]);
+      tx.onerror = () => reject(tx.error);
+    }
+  );
+
+  if (!key || !gVault) return null;
+  try {
+    const ivBytes = fromBase64Url(gVault.iv);
+    const dataBytes = fromBase64Url(gVault.data);
+    const ivBuf = new Uint8Array(ivBytes.byteLength);
+    ivBuf.set(ivBytes);
+    const dataBuf = new Uint8Array(dataBytes.byteLength);
+    dataBuf.set(dataBytes);
+
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: ivBuf.buffer },
+      key,
+      dataBuf.buffer
+    );
+    return dec.decode(plain);
+  } catch {
+    return null;
+  }
+}
+
 export async function clearVault(): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(["vault", "messages"], "readwrite");
-    tx.objectStore("vault").delete("main");
+    const tx = db.transaction(["vault", "messages", "keys"], "readwrite");
+    tx.objectStore("vault").clear();
     tx.objectStore("messages").clear();
+    tx.objectStore("keys").clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -97,7 +210,7 @@ export async function loadMessages(
 
   try {
     const parsed = JSON.parse(await decryptMessage(code, encrypted)) as Array<
-      Omit<ChatMessage, "status"> & { status?: unknown }
+      Partial<ChatMessage> & { status?: unknown }
     >;
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
@@ -109,13 +222,109 @@ export async function loadMessages(
         id: item.id,
         text: String(item.text ?? ""),
         sender: item.sender === "B" ? "B" : "A",
+        msgType:
+          item.msgType === "image" || item.msgType === "call"
+            ? item.msgType
+            : "text",
         createdAt: Number(item.createdAt) || Date.now(),
         status: normalizeStatus(item.status),
+        replyTo: item.replyTo,
+        media: item.media,
+        callMeta: item.callMeta,
       });
     }
     return normalized.sort((a, b) => a.createdAt - b.createdAt);
   } catch {
     return [];
+  }
+}
+
+export async function hashPinLocally(pin: string): Promise<string> {
+  const bytes = enc.encode(`ls-pin-v1:${pin}`);
+  const buf = new Uint8Array(bytes.byteLength);
+  buf.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", buf.buffer);
+  return toBase64Url(new Uint8Array(digest));
+}
+
+export function loadDisguiseConfig(): DisguiseConfig {
+  try {
+    const raw = localStorage.getItem("ls-disguise-config");
+    if (!raw) {
+      return {
+        decoyPinHash: "",
+        fakeAiPinHash: "",
+        anyWrongPinOpensDecoy: true,
+        gestureUnlockEnabled: true,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<DisguiseConfig>;
+    return {
+      decoyPinHash: typeof parsed.decoyPinHash === "string" ? parsed.decoyPinHash : "",
+      fakeAiPinHash: typeof parsed.fakeAiPinHash === "string" ? parsed.fakeAiPinHash : "",
+      anyWrongPinOpensDecoy:
+        parsed.anyWrongPinOpensDecoy === undefined
+          ? true
+          : Boolean(parsed.anyWrongPinOpensDecoy),
+      gestureUnlockEnabled:
+        parsed.gestureUnlockEnabled === undefined
+          ? true
+          : Boolean(parsed.gestureUnlockEnabled),
+    };
+  } catch {
+    return {
+      decoyPinHash: "",
+      fakeAiPinHash: "",
+      anyWrongPinOpensDecoy: true,
+      gestureUnlockEnabled: true,
+    };
+  }
+}
+
+export function saveDisguiseConfig(config: DisguiseConfig): void {
+  try {
+    localStorage.setItem("ls-disguise-config", JSON.stringify(config));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadDecoyNotes(): DecoyNote[] {
+  try {
+    const raw = localStorage.getItem("ls-decoy-notes");
+    if (!raw) return DEFAULT_DECOY_NOTES;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_DECOY_NOTES;
+    return parsed.filter(
+      (n): n is DecoyNote =>
+        Boolean(n && typeof n.id === "string" && typeof n.title === "string")
+    );
+  } catch {
+    return DEFAULT_DECOY_NOTES;
+  }
+}
+
+export function saveDecoyNotes(notes: DecoyNote[]): void {
+  try {
+    localStorage.setItem("ls-decoy-notes", JSON.stringify(notes));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadThemeDark(): boolean {
+  try {
+    return localStorage.getItem("ls-theme") === "dark";
+  } catch {
+    return false;
+  }
+}
+
+export function saveThemeDark(dark: boolean): void {
+  try {
+    localStorage.setItem("ls-theme", dark ? "dark" : "light");
+  } catch {
+    // Ignore
   }
 }
 
@@ -137,15 +346,16 @@ export function loadRoomPrefs(room: string): RoomPrefs {
   try {
     const raw = localStorage.getItem(`ls-prefs-${room}`);
     if (!raw) {
-      return { notificationsEnabled: false, autoLockOnHide: false };
+      return { notificationsEnabled: false, autoLockOnHide: true };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
     return {
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
-      autoLockOnHide: Boolean(parsed.autoLockOnHide),
+      autoLockOnHide:
+        parsed.autoLockOnHide === undefined ? true : Boolean(parsed.autoLockOnHide),
     };
   } catch {
-    return { notificationsEnabled: false, autoLockOnHide: false };
+    return { notificationsEnabled: false, autoLockOnHide: true };
   }
 }
 
@@ -153,7 +363,7 @@ export function saveRoomPrefs(room: string, prefs: RoomPrefs): void {
   try {
     localStorage.setItem(`ls-prefs-${room}`, JSON.stringify(prefs));
   } catch {
-    // Ignore storage quota errors
+    // Ignore
   }
 }
 
@@ -162,7 +372,9 @@ export function loadNotifiedIds(room: string): Set<string> {
     const raw = localStorage.getItem(`ls-notified-${room}`);
     if (!raw) return new Set();
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? new Set(arr.filter((v) => typeof v === "string")) : new Set();
+    return Array.isArray(arr)
+      ? new Set(arr.filter((v) => typeof v === "string"))
+      : new Set();
   } catch {
     return new Set();
   }
@@ -177,23 +389,18 @@ export function saveNotifiedIds(room: string, ids: Set<string>): void {
   }
 }
 
-export function loadPendingReceipts(room: string): string[] {
+export function loadPartnerName(room: string): string | null {
   try {
-    const raw = localStorage.getItem(`ls-pending-acks-${room}`);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter((v) => typeof v === "string") : [];
+    return localStorage.getItem(`ls-partner-${room}`);
   } catch {
-    return [];
+    return null;
   }
 }
 
-export function savePendingReceipts(room: string, ids: string[]): void {
+export function savePartnerName(room: string, name: string): void {
   try {
-    if (ids.length === 0) {
-      localStorage.removeItem(`ls-pending-acks-${room}`);
-    } else {
-      localStorage.setItem(`ls-pending-acks-${room}`, JSON.stringify(Array.from(new Set(ids))));
+    if (name.trim()) {
+      localStorage.setItem(`ls-partner-${room}`, name.trim().slice(0, 24));
     }
   } catch {
     // Ignore
@@ -203,10 +410,12 @@ export function savePendingReceipts(room: string, ids: string[]): void {
 export function clearRoomLocalMeta(room?: string): void {
   try {
     localStorage.removeItem("ls-profile");
+    localStorage.removeItem("ls-disguise-config");
+    localStorage.removeItem("ls-decoy-notes");
     if (room) {
       localStorage.removeItem(`ls-prefs-${room}`);
       localStorage.removeItem(`ls-notified-${room}`);
-      localStorage.removeItem(`ls-pending-acks-${room}`);
+      localStorage.removeItem(`ls-partner-${room}`);
     }
   } catch {
     // Ignore
