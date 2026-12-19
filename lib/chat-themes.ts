@@ -11,6 +11,8 @@ export interface ChatTheme {
   swatch: string;
   lightBg: string;
   darkBg: string;
+  panelLight: string;
+  panelDark: string;
   myBubbleLight: string;
   myBubbleDark: string;
   partnerBubbleLight: string;
@@ -28,6 +30,8 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatch: "#625b4d",
     lightBg: "bg-[#f5f2ec]",
     darkBg: "bg-[#20211f]",
+    panelLight: "bg-[#fffdf8] border-[#e9e2d7]",
+    panelDark: "bg-[#2b2c29] border-[#41413c]",
     myBubbleLight: "bg-[#5e584a] text-white",
     myBubbleDark: "bg-[#625b4d] text-white",
     partnerBubbleLight: "border border-[#ebe5da] bg-white text-[#292821]",
@@ -41,8 +45,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     id: "rose-clay",
     name: "Rose Clay",
     swatch: "#8c5663",
-    lightBg: "bg-[#faf3f4]",
-    darkBg: "bg-[#231d20]",
+    lightBg: "bg-[#f9eef0]",
+    darkBg: "bg-[#231a1e]",
+    panelLight: "bg-[#fffafb] border-[#edd9de]",
+    panelDark: "bg-[#2f2328] border-[#4b3840]",
     myBubbleLight: "bg-[#8c5663] text-white",
     myBubbleDark: "bg-[#8c5663] text-white",
     partnerBubbleLight: "border border-[#eedfe2] bg-white text-[#2e2326]",
@@ -56,8 +62,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     id: "sage-garden",
     name: "Sage Garden",
     swatch: "#4b6654",
-    lightBg: "bg-[#f1f5f1]",
-    darkBg: "bg-[#1c221e]",
+    lightBg: "bg-[#edf4ee]",
+    darkBg: "bg-[#19211b]",
+    panelLight: "bg-[#fafdfb] border-[#d5e3d8]",
+    panelDark: "bg-[#232e26] border-[#394a3e]",
     myBubbleLight: "bg-[#4b6654] text-white",
     myBubbleDark: "bg-[#4b6654] text-white",
     partnerBubbleLight: "border border-[#dde6df] bg-white text-[#222c25]",
@@ -71,8 +79,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     id: "twilight-blue",
     name: "Twilight Blue",
     swatch: "#485c75",
-    lightBg: "bg-[#f1f4f8]",
-    darkBg: "bg-[#1b2026]",
+    lightBg: "bg-[#edf2f8]",
+    darkBg: "bg-[#181e26]",
+    panelLight: "bg-[#fafcff] border-[#d6e0ec]",
+    panelDark: "bg-[#232b36] border-[#384556]",
     myBubbleLight: "bg-[#485c75] text-white",
     myBubbleDark: "bg-[#485c75] text-white",
     partnerBubbleLight: "border border-[#dde4ed] bg-white text-[#202731]",
@@ -86,8 +96,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     id: "midnight-cocoa",
     name: "Midnight Cocoa",
     swatch: "#735340",
-    lightBg: "bg-[#f7f2ee]",
-    darkBg: "bg-[#211c19]",
+    lightBg: "bg-[#f5ede6]",
+    darkBg: "bg-[#201915]",
+    panelLight: "bg-[#fffbf8] border-[#e8d9ce]",
+    panelDark: "bg-[#2d241f] border-[#473930]",
     myBubbleLight: "bg-[#735340] text-white",
     myBubbleDark: "bg-[#735340] text-white",
     partnerBubbleLight: "border border-[#eadfd7] bg-white text-[#2b221d]",

@@ -35,3 +35,20 @@ button {
 ::selection {
   background: #ded5c5;
 }
+
+@keyframes lsTypingBounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.ls-typing-dot {
+  animation: lsTypingBounce 1.2s infinite ease-in-out;
+}

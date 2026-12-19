@@ -601,6 +601,15 @@ export default function Home() {
         knownMap
       );
 
+      // Abort if user locked or switched rooms while the network request was in flight
+      if (
+        !secretRef.current ||
+        !profileRef.current ||
+        profileRef.current.roomFingerprint !== activeProfile.roomFingerprint
+      ) {
+        return;
+      }
+
       setOnline(true);
       errorStreakRef.current = 0;
 
@@ -609,7 +618,9 @@ export default function Home() {
         savePartnerName(activeProfile.roomFingerprint, discoveredName);
       }
 
-      const currentMap = new Map(knownMap);
+      // Merge against the live messagesRef.current (not stale pre-fetch snapshot)
+      // so messages sent or received via Realtime during the fetch are never dropped.
+      const currentMap = new Map(messagesRef.current.map((m) => [m.id, m]));
       const deletedTargetSet = new Set(deletes.map((d) => d.targetId));
       const newlyArrivedPartner: ChatMessage[] = [];
       const toMarkDelivered: string[] = [];
@@ -728,10 +739,7 @@ export default function Home() {
         const merged = Array.from(currentMap.values()).sort(
           (a, b) => a.createdAt - b.createdAt
         );
-        await commitMessages(
-          merged,
-          newlyArrivedPartner.length > 0 ? "immediate" : "debounced"
-        );
+        await commitMessages(merged, "immediate");
       }
 
       if (toMarkDelivered.length > 0 || toMarkRead.length > 0) {
@@ -748,7 +756,7 @@ export default function Home() {
       }
 
       if (readOwnIdsToPrune.length > 0 || ackedControlIds.length > 0) {
-        void pruneServerMessages(
+        await pruneServerMessages(
           activeSecret.code,
           activeProfile.role,
           readOwnIdsToPrune,
@@ -908,8 +916,10 @@ export default function Home() {
             setPartnerTyping(false);
             await commitMessages(
               (prev) =>
-                [...prev, finalMsg].sort((a, b) => a.createdAt - b.createdAt),
-              "debounced"
+                prev.some((m) => m.id === finalMsg.id)
+                  ? prev
+                  : [...prev, finalMsg].sort((a, b) => a.createdAt - b.createdAt),
+              "immediate"
             );
 
             if (
@@ -943,19 +953,21 @@ export default function Home() {
             if (deliveredSet.size === 0 && readSet.size === 0) return;
 
             let updated = false;
-            await commitMessages((prev) =>
-              prev.map((m) => {
-                if (m.sender !== profile.role) return m;
-                if (readSet.has(m.id) && m.status !== "read") {
-                  updated = true;
-                  return { ...m, status: "read" };
-                }
-                if (deliveredSet.has(m.id) && m.status === "sent") {
-                  updated = true;
-                  return { ...m, status: "delivered" };
-                }
-                return m;
-              })
+            await commitMessages(
+              (prev) =>
+                prev.map((m) => {
+                  if (m.sender !== profile.role) return m;
+                  if (readSet.has(m.id) && m.status !== "read") {
+                    updated = true;
+                    return { ...m, status: "read" };
+                  }
+                  if (deliveredSet.has(m.id) && m.status === "sent") {
+                    updated = true;
+                    return { ...m, status: "delivered" };
+                  }
+                  return m;
+                }),
+              "immediate"
             );
             if (!updated) return;
             if (readSet.size > 0) {
@@ -992,7 +1004,7 @@ export default function Home() {
                     ? { ...m, text: nextText, editedAt: nextEditedAt }
                     : m
                 ),
-              "debounced"
+              "immediate"
             );
           } catch {
             // Ignore malformed edit broadcast
@@ -1013,20 +1025,22 @@ export default function Home() {
             const reactSender = payload.sender;
             const nextEmoji = typeof payload.emoji === "string" ? payload.emoji : "";
 
-            await commitMessages((prev) =>
-              prev.map((m) => {
-                if (m.id !== payload.targetId) return m;
-                const nextReactions = { ...(m.reactions || {}) };
-                if (nextEmoji) nextReactions[reactSender] = nextEmoji;
-                else delete nextReactions[reactSender];
-                return {
-                  ...m,
-                  reactions:
-                    Object.keys(nextReactions).length > 0
-                      ? nextReactions
-                      : undefined,
-                };
-              })
+            await commitMessages(
+              (prev) =>
+                prev.map((m) => {
+                  if (m.id !== payload.targetId) return m;
+                  const nextReactions = { ...(m.reactions || {}) };
+                  if (nextEmoji) nextReactions[reactSender] = nextEmoji;
+                  else delete nextReactions[reactSender];
+                  return {
+                    ...m,
+                    reactions:
+                      Object.keys(nextReactions).length > 0
+                        ? nextReactions
+                        : undefined,
+                  };
+                }),
+              "immediate"
             );
           } catch {
             // Ignore malformed reaction broadcast
@@ -1068,6 +1082,9 @@ export default function Home() {
         ch.on("broadcast", { event: "typing" }, async (msg) => {
           if (msg.payload?.sender === profile.role) return;
           setPartnerTyping(true);
+          if (screenRef.current === "chat" && isAtBottomRef.current) {
+            window.requestAnimationFrame(() => scrollToBottom(true));
+          }
           if (typingTimeoutRef.current) {
             window.clearTimeout(typingTimeoutRef.current);
           }
@@ -1241,8 +1258,16 @@ export default function Home() {
 
   // Strict privacy auto-lock on background (paused only during active calls or file picker)
   useEffect(() => {
+    const flushNow = () => {
+      if (profileRef.current) {
+        void flushScheduledSaves(profileRef.current.roomFingerprint).catch(
+          () => undefined
+        );
+      }
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
+        flushNow();
         if (
           prefsRef.current.autoLockOnHide &&
           (secretRef.current ||
@@ -1261,7 +1286,11 @@ export default function Home() {
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushNow);
+    };
   }, [lockSpace, refreshMessages]);
 
   useEffect(() => {
@@ -1283,17 +1312,10 @@ export default function Home() {
       nickname: data.nickname,
       roomFingerprint: fp,
     };
-    secretRef.current = data;
-    profileRef.current = nextProfile;
-    notifiedIdsRef.current = loadNotifiedIds(fp);
-    setPartnerName(loadPartnerName(fp));
-    setPrefs(loadRoomPrefs(fp));
-    setSecret(data);
-    setProfile(nextProfile);
-    setUnlockPin("");
     await saveProfile(nextProfile);
-
     const history = await loadMessages(fp, data.code);
+
+    notifiedIdsRef.current = loadNotifiedIds(fp);
     let addedOld = false;
     for (const m of history) {
       if (m.sender !== nextProfile.role && !notifiedIdsRef.current.has(m.id)) {
@@ -1303,10 +1325,19 @@ export default function Home() {
     }
     if (addedOld) saveNotifiedIds(fp, notifiedIdsRef.current);
 
+    // Load history into refs/state BEFORE setting secret & profile so the sync
+    // useEffect never starts refreshMessages with an empty messagesRef.
+    secretRef.current = data;
+    profileRef.current = nextProfile;
     messagesRef.current = history;
+    setPartnerName(loadPartnerName(fp));
+    setPrefs(loadRoomPrefs(fp));
     setMessages(history);
     setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
+    setUnlockPin("");
+    setSecret(data);
+    setProfile(nextProfile);
     setScreen("chat");
   }, []);
 
@@ -1550,16 +1581,16 @@ export default function Home() {
         nickname: data.nickname,
         roomFingerprint: fp,
       };
+      const existing = await loadMessages(fp, code);
       secretRef.current = data;
       profileRef.current = p;
+      messagesRef.current = existing;
       notifiedIdsRef.current = loadNotifiedIds(fp);
       setPrefs(loadRoomPrefs(fp));
+      await saveProfile(p);
+      setMessages(existing);
       setSecret(data);
       setProfile(p);
-      await saveProfile(p);
-      const existing = await loadMessages(fp, code);
-      messagesRef.current = existing;
-      setMessages(existing);
       setSetupPin("");
       setScreen("chat");
     } catch (err) {
@@ -1590,7 +1621,7 @@ export default function Home() {
       };
 
       setReplyingTo(null);
-      await commitMessages((prev) => [...prev, message], "debounced");
+      await commitMessages((prev) => [...prev, message], "immediate");
       window.requestAnimationFrame(() => scrollToBottom(true));
 
       try {
@@ -1615,7 +1646,7 @@ export default function Home() {
                 ? { ...m, status: m.status === "sending" ? "sent" : m.status }
                 : m
             ),
-          "debounced"
+          "immediate"
         );
       } catch (err) {
         setOnline(false);
@@ -1664,7 +1695,7 @@ export default function Home() {
         };
         setReplyingTo(null);
 
-        await commitMessages((prev) => [...prev, message], "debounced");
+        await commitMessages((prev) => [...prev, message], "immediate");
         window.requestAnimationFrame(() => scrollToBottom(true));
 
         const row = await buildEncryptedMessageRow(
@@ -1687,7 +1718,7 @@ export default function Home() {
                 ? { ...m, status: m.status === "sending" ? "sent" : m.status }
                 : m
             ),
-          "debounced"
+          "immediate"
         );
       } catch (err) {
         showTempNotice(
@@ -1728,7 +1759,7 @@ export default function Home() {
         };
         setReplyingTo(null);
 
-        await commitMessages((prev) => [...prev, message], "debounced");
+        await commitMessages((prev) => [...prev, message], "immediate");
         window.requestAnimationFrame(() => scrollToBottom(true));
 
         const row = await buildEncryptedMessageRow(
@@ -1751,7 +1782,7 @@ export default function Home() {
                 ? { ...m, status: m.status === "sending" ? "sent" : m.status }
                 : m
             ),
-          "debounced"
+          "immediate"
         );
       } catch (err) {
         showTempNotice(
@@ -1776,18 +1807,20 @@ export default function Home() {
       const currentMine = target.reactions?.[activeProfile.role] || "";
       const nextEmoji = currentMine === emoji ? "" : emoji;
 
-      await commitMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== messageId) return m;
-          const nextReactions = { ...(m.reactions || {}) };
-          if (nextEmoji) nextReactions[activeProfile.role] = nextEmoji;
-          else delete nextReactions[activeProfile.role];
-          return {
-            ...m,
-            reactions:
-              Object.keys(nextReactions).length > 0 ? nextReactions : undefined,
-          };
-        })
+      await commitMessages(
+        (prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            const nextReactions = { ...(m.reactions || {}) };
+            if (nextEmoji) nextReactions[activeProfile.role] = nextEmoji;
+            else delete nextReactions[activeProfile.role];
+            return {
+              ...m,
+              reactions:
+                Object.keys(nextReactions).length > 0 ? nextReactions : undefined,
+            };
+          }),
+        "immediate"
       );
 
       void broadcastEvent("msg-react", {
@@ -2413,7 +2446,11 @@ export default function Home() {
     : dark
     ? "bg-[#20211f] text-[#eee9df]"
     : "bg-[#f5f2ec] text-[#292821]";
-  const panel = dark
+  const panel = useCustomChatTheme
+    ? dark
+      ? chatTheme.panelDark
+      : chatTheme.panelLight
+    : dark
     ? "bg-[#2b2c29] border-[#41413c]"
     : "bg-[#fffdf8] border-[#e9e2d7]";
   const muted = dark ? "text-[#aaa79e]" : "text-[#898477]";
@@ -3029,6 +3066,34 @@ export default function Home() {
                   />
                 );
               })}
+
+              {partnerTyping && (
+                <div
+                  className="flex items-end justify-start pt-0.5"
+                  aria-label={`${partnerDisplay} is typing`}
+                >
+                  <div
+                    className={`inline-flex items-center gap-1 rounded-2xl rounded-bl-sm px-4 py-3 ${
+                      dark
+                        ? chatTheme.partnerBubbleDark
+                        : chatTheme.partnerBubbleLight
+                    }`}
+                  >
+                    <span
+                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                      style={{ animationDelay: "0ms" }}
+                    />
+                    <span
+                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                      style={{ animationDelay: "160ms" }}
+                    />
+                    <span
+                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                      style={{ animationDelay: "320ms" }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {unreadCount > 0 && (
@@ -3090,7 +3155,9 @@ export default function Home() {
             >
               <ArrowLeft size={16} /> Back to chat
               {unreadCount > 0 && (
-                <span className="rounded-full bg-[#625b4d] px-2 py-0.5 text-[10px] font-medium text-white">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${chatTheme.accentBg}`}
+                >
                   {unreadCount} new
                 </span>
               )}

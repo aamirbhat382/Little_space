@@ -19,6 +19,11 @@ const DB_NAME = "little-space-local";
 const VERSION = 4;
 
 const writeQueues = new Map<string, Promise<void>>();
+const activeWrites = new Map<string, Promise<void>>();
+const latestWritePayload = new Map<
+  string,
+  { code: string; messages: ChatMessage[] }
+>();
 const pendingSaveTimers = new Map<string, number>();
 const pendingSaveData = new Map<string, { code: string; messages: ChatMessage[] }>();
 const enc = new TextEncoder();
@@ -45,8 +50,11 @@ const DEFAULT_DECOY_NOTES: DecoyNote[] = [
   },
 ];
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -55,9 +63,26 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("keys")) db.createObjectStore("keys");
       if (!db.objectStoreNames.contains("media")) db.createObjectStore("media");
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+    };
   });
+  return dbPromise;
 }
 
 function normalizeStatus(status: unknown): MessageStatus {
@@ -185,12 +210,22 @@ export function saveMessages(
     pendingSaveTimers.delete(room);
   }
   pendingSaveData.delete(room);
+  latestWritePayload.set(room, { code, messages });
 
-  const prev = writeQueues.get(room) ?? Promise.resolve();
-  const next = prev
-    .catch(() => undefined)
-    .then(async () => {
-      const encrypted = await encryptMessage(code, JSON.stringify(messages));
+  const existing = activeWrites.get(room);
+  if (existing) {
+    return existing;
+  }
+
+  const loop = (async () => {
+    while (true) {
+      const item = latestWritePayload.get(room);
+      if (!item) break;
+      latestWritePayload.delete(room);
+      const encrypted = await encryptMessage(
+        item.code,
+        JSON.stringify(item.messages)
+      );
       const db = await openDb();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction("messages", "readwrite");
@@ -198,10 +233,16 @@ export function saveMessages(
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-    });
+    }
+  })().finally(() => {
+    if (activeWrites.get(room) === loop) {
+      activeWrites.delete(room);
+    }
+  });
 
-  writeQueues.set(room, next);
-  return next;
+  activeWrites.set(room, loop);
+  writeQueues.set(room, loop);
+  return loop;
 }
 
 export function scheduleSaveMessages(
@@ -236,6 +277,11 @@ export async function flushScheduledSaves(room: string): Promise<void> {
   if (data) {
     pendingSaveData.delete(room);
     await saveMessages(room, data.code, data.messages);
+    return;
+  }
+  const running = activeWrites.get(room);
+  if (running) {
+    await running.catch(() => undefined);
   }
 }
 
@@ -243,6 +289,10 @@ export async function loadMessages(
   room: string,
   code: string
 ): Promise<ChatMessage[]> {
+  const pendingWrite = writeQueues.get(room);
+  if (pendingWrite) {
+    await pendingWrite.catch(() => undefined);
+  }
   const db = await openDb();
   const encrypted = await new Promise<string | null>((resolve, reject) => {
     const request = db
