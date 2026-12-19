@@ -141,12 +141,20 @@ export async function setRoomSealOnServer(
   return data as RoomStatusResponse;
 }
 
-export async function sendEncryptedMessage(
+export interface EncryptedServerRow {
+  id: string;
+  sender: Role;
+  msgType: MessageKind;
+  ciphertext: string;
+  status: "sent" | "delivered" | "read";
+  createdAt: number;
+}
+
+export async function buildEncryptedMessageRow(
   code: string,
   message: ChatMessage,
   senderName?: string
-): Promise<void> {
-  const { roomId, authToken } = await roomCredentials(code);
+): Promise<EncryptedServerRow> {
   const ciphertext = await encryptMessage(
     code,
     JSON.stringify({
@@ -162,6 +170,71 @@ export async function sendEncryptedMessage(
       callMeta: message.callMeta,
     })
   );
+  return {
+    id: message.id,
+    sender: message.sender,
+    msgType: message.msgType,
+    ciphertext,
+    status: "sent",
+    createdAt: message.createdAt,
+  };
+}
+
+export async function decryptEncryptedRow(
+  code: string,
+  row: EncryptedServerRow,
+  myRole: Role
+): Promise<{ message: ChatMessage; partnerName?: string } | null> {
+  try {
+    const plain = JSON.parse(await decryptMessage(code, row.ciphertext)) as {
+      id?: string;
+      text?: string;
+      sender?: Role;
+      senderName?: string;
+      msgType?: MessageKind;
+      createdAt?: number;
+      replyTo?: ReplyRef;
+      media?: MediaAttachment;
+      callMeta?: CallLogMeta;
+    };
+
+    const sender = plain.sender === "B" ? "B" : "A";
+    const partnerName =
+      sender !== myRole &&
+      typeof plain.senderName === "string" &&
+      plain.senderName.trim()
+        ? plain.senderName.trim()
+        : undefined;
+
+    return {
+      partnerName,
+      message: {
+        id: plain.id || row.id,
+        text: typeof plain.text === "string" ? plain.text : "",
+        sender,
+        msgType: plain.msgType || row.msgType || "text",
+        createdAt: Number(plain.createdAt) || row.createdAt,
+        status: row.status || "sent",
+        replyTo: plain.replyTo,
+        media: plain.media,
+        callMeta: plain.callMeta,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function sendEncryptedMessage(
+  code: string,
+  message: ChatMessage,
+  senderName?: string,
+  precomputedRow?: EncryptedServerRow
+): Promise<void> {
+  const { roomId, authToken } = await roomCredentials(code);
+  const row =
+    precomputedRow ||
+    (await buildEncryptedMessageRow(code, message, senderName));
 
   const response = await fetchWithRetry("/api/messages", {
     method: "POST",
@@ -169,13 +242,14 @@ export async function sendEncryptedMessage(
     body: JSON.stringify({
       roomId,
       authToken,
-      notifyRecipient: message.msgType !== "call" || message.callMeta?.outcome === "missed",
+      notifyRecipient:
+        message.msgType !== "call" || message.callMeta?.outcome === "missed",
       message: {
-        id: message.id,
-        sender: message.sender,
-        msgType: message.msgType,
-        ciphertext,
-        createdAt: message.createdAt,
+        id: row.id,
+        sender: row.sender,
+        msgType: row.msgType,
+        ciphertext: row.ciphertext,
+        createdAt: row.createdAt,
       },
     }),
   });
@@ -189,7 +263,8 @@ export async function sendEncryptedMessage(
 export async function fetchRoomMessages(
   code: string,
   myRole: Role,
-  afterMs = 0
+  afterMs = 0,
+  knownMessages?: Map<string, ChatMessage>
 ): Promise<{ messages: ChatMessage[]; partnerName?: string }> {
   const { roomId, authToken } = await roomCredentials(code);
   const url = afterMs > 0 ? `/api/messages?after=${afterMs}` : "/api/messages";
@@ -211,52 +286,27 @@ export async function fetchRoomMessages(
   }
 
   const data = (await response.json()) as {
-    messages: Array<{
-      id: string;
-      sender: Role;
-      msgType: MessageKind;
-      ciphertext: string;
-      status: "sent" | "delivered" | "read";
-      createdAt: number;
-    }>;
+    messages: EncryptedServerRow[];
   };
 
   const messages: ChatMessage[] = [];
   let partnerName: string | undefined;
 
   for (const row of data.messages) {
-    try {
-      const plain = JSON.parse(await decryptMessage(code, row.ciphertext)) as {
-        id?: string;
-        text?: string;
-        sender?: Role;
-        senderName?: string;
-        msgType?: MessageKind;
-        createdAt?: number;
-        replyTo?: ReplyRef;
-        media?: MediaAttachment;
-        callMeta?: CallLogMeta;
-      };
-
-      const sender = plain.sender === "B" ? "B" : "A";
-      if (sender !== myRole && typeof plain.senderName === "string" && plain.senderName.trim()) {
-        partnerName = plain.senderName.trim();
-      }
-
+    const existing = knownMessages?.get(row.id);
+    if (existing) {
+      // Skip expensive WebCrypto decryption for already-decrypted messages; only sync status!
       messages.push({
-        id: plain.id || row.id,
-        text: typeof plain.text === "string" ? plain.text : "",
-        sender,
-        msgType: plain.msgType || row.msgType || "text",
-        createdAt: Number(plain.createdAt) || row.createdAt,
-        status: row.status || "sent",
-        replyTo: plain.replyTo,
-        media: plain.media,
-        callMeta: plain.callMeta,
+        ...existing,
+        status: row.status || existing.status,
       });
-    } catch {
-      // Ignore unreadable rows
+      continue;
     }
+
+    const decrypted = await decryptEncryptedRow(code, row, myRole);
+    if (!decrypted) continue;
+    if (decrypted.partnerName) partnerName = decrypted.partnerName;
+    messages.push(decrypted.message);
   }
 
   return { messages, partnerName };

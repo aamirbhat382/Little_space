@@ -6,34 +6,24 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
 } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
-  AlertCircle,
   ArrowDown,
   ArrowLeft,
   Bell,
   BellOff,
   BookOpen,
-  Check,
-  CheckCheck,
   ChevronRight,
-  Clock,
   Copy,
   Heart,
-  Image as ImageIcon,
   KeyRound,
   LockKeyhole,
   MessageCircle,
   Moon,
   MoreHorizontal,
   Phone,
-  PhoneMissed,
-  Reply,
-  Send,
   ShieldCheck,
-  Smile,
   Sparkles,
   Sun,
   Trash2,
@@ -43,10 +33,10 @@ import {
   X,
 } from "lucide-react";
 import { CallOverlay } from "@/components/CallOverlay";
+import { ChatComposer } from "@/components/ChatComposer";
 import { DecoyNotes } from "@/components/DecoyNotes";
-import { EmojiPicker } from "@/components/EmojiPicker";
-import { EncryptedImage } from "@/components/EncryptedImage";
 import { FakeAiChat } from "@/components/FakeAiChat";
+import { MessageBubble } from "@/components/MessageBubble";
 import { PinPad } from "@/components/PinPad";
 import {
   clearCryptoCache,
@@ -62,6 +52,7 @@ import { compressImageForEncryption } from "@/lib/image-utils";
 import {
   clearRoomLocalMeta,
   clearVault,
+  flushScheduledSaves,
   getVault,
   hashPinLocally,
   loadDecoyNotes,
@@ -80,12 +71,15 @@ import {
   saveProfile,
   saveRoomPrefs,
   saveThemeDark,
+  scheduleSaveMessages,
   setVault,
   unlockGestureVaultPayload,
 } from "@/lib/storage";
 import { getSupabaseBrowser } from "@/lib/supabase-browser";
 import {
+  buildEncryptedMessageRow,
   createSpaceOnServer,
+  decryptEncryptedRow,
   fetchCallSignals,
   fetchPushConfig,
   fetchRoomMessages,
@@ -99,6 +93,7 @@ import {
   unsubscribeMailboxPush,
   uploadEncryptedImage,
   type CallSignalPayload,
+  type EncryptedServerRow,
   type PushConfigResponse,
   type RoomStatusResponse,
 } from "@/lib/transport";
@@ -141,36 +136,6 @@ function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   return output.buffer;
 }
 
-function isJumboEmoji(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 24) return false;
-  if (/[\p{L}\p{N}]/u.test(trimmed)) return false;
-  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    const segments = Array.from(segmenter.segment(trimmed));
-    return (
-      segments.length >= 1 &&
-      segments.length <= 3 &&
-      segments.every((seg) => /\p{Extended_Pictographic}/u.test(seg.segment))
-    );
-  }
-  return false;
-}
-
-function formatDayLabel(ts: number): string {
-  const d = new Date(ts);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
-  });
-}
-
 function formatDuration(sec?: number): string {
   if (!sec || sec <= 0) return "";
   const m = Math.floor(sec / 60);
@@ -192,9 +157,9 @@ export default function Home() {
   const [mode, setMode] = useState<"create" | "join">("create");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
   const [replyingTo, setReplyingTo] = useState<ReplyRef | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
 
   const [online, setOnline] = useState(false);
   const [partnerOnline, setPartnerOnline] = useState(false);
@@ -210,7 +175,6 @@ export default function Home() {
   const [dark, setDark] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
-  const [emojiOpen, setEmojiOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
@@ -261,8 +225,6 @@ export default function Home() {
   const errorStreakRef = useRef(0);
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const isAtBottomRef = useRef(true);
   const noticeTimerRef = useRef<number | null>(null);
   const tapTimesRef = useRef<number[]>([]);
@@ -321,18 +283,26 @@ export default function Home() {
   const commitMessages = useCallback(
     async (
       updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[]),
-      persist = true
+      persistMode: "none" | "debounced" | "immediate" = "debounced"
     ): Promise<ChatMessage[]> => {
       const next =
         typeof updater === "function" ? updater(messagesRef.current) : updater;
       messagesRef.current = next;
       setMessages(next);
-      if (persist && profileRef.current && secretRef.current) {
-        await saveMessages(
-          profileRef.current.roomFingerprint,
-          secretRef.current.code,
-          next
-        );
+      if (persistMode !== "none" && profileRef.current && secretRef.current) {
+        if (persistMode === "immediate") {
+          await saveMessages(
+            profileRef.current.roomFingerprint,
+            secretRef.current.code,
+            next
+          );
+        } else {
+          scheduleSaveMessages(
+            profileRef.current.roomFingerprint,
+            secretRef.current.code,
+            next
+          );
+        }
       }
       return next;
     },
@@ -406,6 +376,20 @@ export default function Home() {
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
     document.body.style.background = dark ? "#20211f" : "#f5f2ec";
   }, [dark]);
+
+  // Keep mobile chat height locked to visualViewport so keyboard never hides header or input
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const syncHeight = () => setViewportHeight(Math.round(vv.height));
+    syncHeight();
+    vv.addEventListener("resize", syncHeight);
+    vv.addEventListener("scroll", syncHeight);
+    return () => {
+      vv.removeEventListener("resize", syncHeight);
+      vv.removeEventListener("scroll", syncHeight);
+    };
+  }, []);
 
   useEffect(() => {
     document.title =
@@ -529,8 +513,14 @@ export default function Home() {
     setSyncing(true);
 
     try {
+      const knownMap = new Map(messagesRef.current.map((m) => [m.id, m]));
       const { messages: serverMsgs, partnerName: discoveredName } =
-        await fetchRoomMessages(activeSecret.code, activeProfile.role);
+        await fetchRoomMessages(
+          activeSecret.code,
+          activeProfile.role,
+          0,
+          knownMap
+        );
 
       setOnline(true);
       errorStreakRef.current = 0;
@@ -540,7 +530,7 @@ export default function Home() {
         savePartnerName(activeProfile.roomFingerprint, discoveredName);
       }
 
-      const currentMap = new Map(messagesRef.current.map((m) => [m.id, m]));
+      const currentMap = new Map(knownMap);
       const newlyArrivedPartner: ChatMessage[] = [];
       const toMarkDelivered: string[] = [];
       const toMarkRead: string[] = [];
@@ -589,17 +579,23 @@ export default function Home() {
         const merged = Array.from(currentMap.values()).sort(
           (a, b) => a.createdAt - b.createdAt
         );
-        await commitMessages(merged, true);
+        await commitMessages(
+          merged,
+          newlyArrivedPartner.length > 0 ? "immediate" : "debounced"
+        );
       }
 
       if (toMarkDelivered.length > 0 || toMarkRead.length > 0) {
-        await markMessagesStatus(
+        void markMessagesStatus(
           activeSecret.code,
           activeProfile.role,
           toMarkDelivered,
           toMarkRead
         ).catch(() => undefined);
-        void broadcastEvent("status", { ts: Date.now() });
+        void broadcastEvent("msg-ack", {
+          deliveredIds: toMarkDelivered,
+          readIds: toMarkRead,
+        });
       }
 
       const unnotified = newlyArrivedPartner.filter(
@@ -704,6 +700,105 @@ export default function Home() {
           setPartnerOnline(Boolean(state[partnerRole]?.length));
         });
 
+        ch.on("broadcast", { event: "msg" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as { row?: EncryptedServerRow };
+            if (!payload.row) return;
+            const decrypted = await decryptEncryptedRow(
+              secret.code,
+              payload.row,
+              profile.role
+            );
+            if (!decrypted) return;
+
+            if (decrypted.partnerName) {
+              setPartnerName(decrypted.partnerName);
+              savePartnerName(profile.roomFingerprint, decrypted.partnerName);
+            }
+
+            const incoming = decrypted.message;
+            const already = messagesRef.current.some((m) => m.id === incoming.id);
+            if (already) return;
+
+            const activelyViewingChat =
+              screenRef.current === "chat" &&
+              document.visibilityState === "visible" &&
+              document.hasFocus();
+            const nextStatus = activelyViewingChat ? "read" : "delivered";
+            const finalMsg: ChatMessage = { ...incoming, status: nextStatus };
+
+            setPartnerTyping(false);
+            await commitMessages(
+              (prev) =>
+                [...prev, finalMsg].sort((a, b) => a.createdAt - b.createdAt),
+              "immediate"
+            );
+
+            void broadcastEvent("msg-ack", {
+              deliveredIds: activelyViewingChat ? [] : [incoming.id],
+              readIds: activelyViewingChat ? [incoming.id] : [],
+            });
+            void markMessagesStatus(
+              secret.code,
+              profile.role,
+              activelyViewingChat ? [] : [incoming.id],
+              activelyViewingChat ? [incoming.id] : []
+            ).catch(() => undefined);
+
+            if (
+              incoming.msgType !== "call" &&
+              !notifiedIdsRef.current.has(incoming.id)
+            ) {
+              notifiedIdsRef.current.add(incoming.id);
+              saveNotifiedIds(profile.roomFingerprint, notifiedIdsRef.current);
+              if (!activelyViewingChat) {
+                setUnreadCount((c) => c + 1);
+                void triggerPrivacyNotification();
+              } else if (!isAtBottomRef.current) {
+                setUnreadCount((c) => c + 1);
+              } else {
+                window.requestAnimationFrame(() => scrollToBottom(true));
+              }
+            }
+          } catch {
+            void refreshMessages();
+          }
+        });
+
+        ch.on("broadcast", { event: "msg-ack" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as { deliveredIds?: string[]; readIds?: string[] };
+            const deliveredSet = new Set(payload.deliveredIds || []);
+            const readSet = new Set(payload.readIds || []);
+            if (deliveredSet.size === 0 && readSet.size === 0) return;
+
+            let updated = false;
+            await commitMessages((prev) =>
+              prev.map((m) => {
+                if (m.sender !== profile.role) return m;
+                if (readSet.has(m.id) && m.status !== "read") {
+                  updated = true;
+                  return { ...m, status: "read" };
+                }
+                if (deliveredSet.has(m.id) && m.status === "sent") {
+                  updated = true;
+                  return { ...m, status: "delivered" };
+                }
+                return m;
+              })
+            );
+            if (!updated) return;
+          } catch {
+            // Ignore malformed ack
+          }
+        });
+
         ch.on("broadcast", { event: "sync" }, () => {
           void refreshMessages();
         });
@@ -760,7 +855,8 @@ export default function Home() {
       if (cancelled) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const visible = document.visibilityState === "visible";
-      const base = visible ? 3000 : 12000;
+      const hasRealtime = Boolean(sb);
+      const base = visible ? (hasRealtime ? 8000 : 2500) : 14000;
       const delay =
         errorStreakRef.current > 0
           ? Math.min(25000, base * Math.pow(2, errorStreakRef.current))
@@ -856,6 +952,11 @@ export default function Home() {
   }, [handleIncomingCallSignals, profile, refreshMessages, secret]);
 
   const lockSpace = useCallback(async () => {
+    if (profileRef.current) {
+      await flushScheduledSaves(profileRef.current.roomFingerprint).catch(
+        () => undefined
+      );
+    }
     clearCryptoCache();
     revokeAllMediaUrls();
     secretRef.current = null;
@@ -867,7 +968,6 @@ export default function Home() {
     setProfile(null);
     setMessages([]);
     setUnreadCount(0);
-    setEmojiOpen(false);
     setReplyingTo(null);
     setPreviewImageUrl(null);
     setActiveCall(null);
@@ -1202,171 +1302,193 @@ export default function Home() {
     }
   }
 
-  async function send() {
-    const activeSecret = secretRef.current;
-    const activeProfile = profileRef.current;
-    if (!activeSecret || !activeProfile || !draft.trim() || busy) return;
-
-    const text = draft.trim();
-    const id = crypto.randomUUID();
-    const createdAt = Date.now();
-    const message: ChatMessage = {
-      id,
-      text,
-      sender: activeProfile.role,
-      msgType: "text",
-      createdAt,
-      status: "sending",
-      replyTo: replyingTo || undefined,
-    };
-
-    setDraft("");
-    setReplyingTo(null);
-    setEmojiOpen(false);
-    await commitMessages((prev) => [...prev, message], true);
-    window.requestAnimationFrame(() => scrollToBottom(true));
-
-    try {
-      await sendEncryptedMessage(
-        activeSecret.code,
-        message,
-        activeProfile.nickname
-      );
-      setOnline(true);
-      await commitMessages(
-        (prev) =>
-          prev.map((m) =>
-            m.id === id
-              ? { ...m, status: m.status === "sending" ? "sent" : m.status }
-              : m
-          ),
-        true
-      );
-      void broadcastEvent("sync", { ts: Date.now() });
-    } catch (err) {
-      setOnline(false);
-      await commitMessages(
-        (prev) =>
-          prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
-        true
-      );
-      showTempNotice(
-        err instanceof Error ? err.message : "Not sent yet — tap retry.",
-        3500
-      );
-    }
-  }
-
-  async function handleImagePicked(event: ChangeEvent<HTMLInputElement>) {
-    pickingMediaRef.current = false;
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    const activeSecret = secretRef.current;
-    const activeProfile = profileRef.current;
-    if (!file || !activeSecret || !activeProfile) return;
-
-    setUploadingMedia(true);
-    try {
-      const compressed = await compressImageForEncryption(file);
-      const attachment = await uploadEncryptedImage(
-        activeSecret.code,
-        compressed.bytes,
-        compressed.mime,
-        compressed.width,
-        compressed.height
-      );
+  const sendTextMessage = useCallback(
+    async (text: string) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile || !text.trim() || busy) return;
 
       const id = crypto.randomUUID();
+      const createdAt = Date.now();
       const message: ChatMessage = {
         id,
-        text: draft.trim(),
+        text: text.trim(),
         sender: activeProfile.role,
-        msgType: "image",
-        createdAt: Date.now(),
+        msgType: "text",
+        createdAt,
         status: "sending",
         replyTo: replyingTo || undefined,
-        media: attachment,
       };
-      setDraft("");
-      setReplyingTo(null);
 
-      await commitMessages((prev) => [...prev, message], true);
+      setReplyingTo(null);
+      await commitMessages((prev) => [...prev, message], "debounced");
       window.requestAnimationFrame(() => scrollToBottom(true));
 
-      await sendEncryptedMessage(
-        activeSecret.code,
-        message,
-        activeProfile.nickname
-      );
-      setOnline(true);
+      try {
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          message,
+          activeProfile.nickname
+        );
+        // Fire Realtime WebSocket packet and durable DB write simultaneously for instant delivery
+        void broadcastEvent("msg", { row });
+        await sendEncryptedMessage(
+          activeSecret.code,
+          message,
+          activeProfile.nickname,
+          row
+        );
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                : m
+            ),
+          "debounced"
+        );
+      } catch (err) {
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+          "immediate"
+        );
+        showTempNotice(
+          err instanceof Error ? err.message : "Not sent yet — tap retry.",
+          3500
+        );
+      }
+    },
+    [broadcastEvent, busy, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+  );
+
+  const handleImagePicked = useCallback(
+    async (file: File, caption: string) => {
+      pickingMediaRef.current = false;
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!file || !activeSecret || !activeProfile) return;
+
+      setUploadingMedia(true);
+      try {
+        const compressed = await compressImageForEncryption(file);
+        const attachment = await uploadEncryptedImage(
+          activeSecret.code,
+          compressed.bytes,
+          compressed.mime,
+          compressed.width,
+          compressed.height
+        );
+
+        const id = crypto.randomUUID();
+        const message: ChatMessage = {
+          id,
+          text: caption,
+          sender: activeProfile.role,
+          msgType: "image",
+          createdAt: Date.now(),
+          status: "sending",
+          replyTo: replyingTo || undefined,
+          media: attachment,
+        };
+        setReplyingTo(null);
+
+        await commitMessages((prev) => [...prev, message], "debounced");
+        window.requestAnimationFrame(() => scrollToBottom(true));
+
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          message,
+          activeProfile.nickname
+        );
+        void broadcastEvent("msg", { row });
+        await sendEncryptedMessage(
+          activeSecret.code,
+          message,
+          activeProfile.nickname,
+          row
+        );
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                : m
+            ),
+          "debounced"
+        );
+      } catch (err) {
+        showTempNotice(
+          err instanceof Error ? err.message : "Could not send photo.",
+          3500
+        );
+      } finally {
+        setUploadingMedia(false);
+      }
+    },
+    [broadcastEvent, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+  );
+
+  const retryMessage = useCallback(
+    async (message: ChatMessage) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+      if (retryingIdsRef.current.has(message.id) || message.status === "sending") {
+        return;
+      }
+
+      retryingIdsRef.current.add(message.id);
       await commitMessages(
         (prev) =>
           prev.map((m) =>
-            m.id === id
-              ? { ...m, status: m.status === "sending" ? "sent" : m.status }
-              : m
+            m.id === message.id ? { ...m, status: "sending" } : m
           ),
-        true
+        "debounced"
       );
-      void broadcastEvent("sync", { ts: Date.now() });
-    } catch (err) {
-      showTempNotice(
-        err instanceof Error ? err.message : "Could not send photo.",
-        3500
-      );
-    } finally {
-      setUploadingMedia(false);
-    }
-  }
 
-  async function retryMessage(message: ChatMessage) {
-    const activeSecret = secretRef.current;
-    const activeProfile = profileRef.current;
-    if (!activeSecret || !activeProfile) return;
-    if (retryingIdsRef.current.has(message.id) || message.status === "sending") {
-      return;
-    }
-
-    retryingIdsRef.current.add(message.id);
-    await commitMessages(
-      (prev) =>
-        prev.map((m) =>
-          m.id === message.id ? { ...m, status: "sending" } : m
-        ),
-      true
-    );
-
-    try {
-      await sendEncryptedMessage(
-        activeSecret.code,
-        message,
-        activeProfile.nickname
-      );
-      setOnline(true);
-      await commitMessages(
-        (prev) =>
-          prev.map((m) =>
-            m.id === message.id
-              ? { ...m, status: m.status === "sending" ? "sent" : m.status }
-              : m
-          ),
-        true
-      );
-      void broadcastEvent("sync", { ts: Date.now() });
-    } catch {
-      setOnline(false);
-      await commitMessages(
-        (prev) =>
-          prev.map((m) =>
-            m.id === message.id ? { ...m, status: "failed" } : m
-          ),
-        true
-      );
-      showTempNotice("Still waiting for a connection.", 2600);
-    } finally {
-      retryingIdsRef.current.delete(message.id);
-    }
-  }
+      try {
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          message,
+          activeProfile.nickname
+        );
+        void broadcastEvent("msg", { row });
+        await sendEncryptedMessage(
+          activeSecret.code,
+          message,
+          activeProfile.nickname,
+          row
+        );
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === message.id
+                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                : m
+            ),
+          "debounced"
+        );
+      } catch {
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === message.id ? { ...m, status: "failed" } : m
+            ),
+          "immediate"
+        );
+        showTempNotice("Still waiting for a connection.", 2600);
+      } finally {
+        retryingIdsRef.current.delete(message.id);
+      }
+    },
+    [broadcastEvent, commitMessages, showTempNotice]
+  );
 
   function startCall(callType: "audio" | "video") {
     if (!secret || !profile || activeCall) return;
@@ -1407,52 +1529,44 @@ export default function Home() {
           durationSec,
         },
       };
-      await commitMessages((prev) => [...prev, logMsg], true);
+      await commitMessages((prev) => [...prev, logMsg], "debounced");
       try {
-        await sendEncryptedMessage(
+        const row = await buildEncryptedMessageRow(
           activeSecret.code,
           logMsg,
           activeProfile.nickname
+        );
+        void broadcastEvent("msg", { row });
+        await sendEncryptedMessage(
+          activeSecret.code,
+          logMsg,
+          activeProfile.nickname,
+          row
         );
         await commitMessages(
           (prev) =>
             prev.map((m) =>
               m.id === logMsg.id ? { ...m, status: "sent" } : m
             ),
-          true
+          "debounced"
         );
-        void broadcastEvent("sync", { ts: Date.now() });
       } catch {
         // Ignore call log upload failure
       }
     }
   }
 
-  function insertEmoji(emoji: string) {
-    const el = textareaRef.current;
-    if (!el) {
-      setDraft((prev) => prev + emoji);
-      return;
-    }
-    const start = el.selectionStart ?? draft.length;
-    const end = el.selectionEnd ?? draft.length;
-    const nextValue = draft.slice(0, start) + emoji + draft.slice(end);
-    setDraft(nextValue);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + emoji.length;
-      el.setSelectionRange(cursor, cursor);
-    });
-  }
-
-  function handleDraftChange(val: string) {
-    setDraft(val);
+  const sendTypingSignal = useCallback(() => {
     const now = Date.now();
-    if (val.trim() && now - lastTypingSentRef.current > 1800) {
+    if (now - lastTypingSentRef.current > 1800) {
       lastTypingSentRef.current = now;
       void broadcastEvent("typing", { ts: now });
     }
-  }
+  }, [broadcastEvent]);
+
+  const handleMediaPickerOpen = useCallback(() => {
+    pickingMediaRef.current = true;
+  }, []);
 
   async function toggleNotifications() {
     if (!secret || !profile || notifBusy) return;
@@ -1728,9 +1842,21 @@ export default function Home() {
     : "bg-[#f7f4ee] border-[#e8e1d6] text-[#292821] placeholder:text-[#a19a8d]";
 
   const partnerDisplay = partnerName || "Our little space";
+  const isFixedViewport = screen === "chat" || screen === "fake-ai";
 
   return (
-    <main className={`min-h-[100dvh] ${shell} transition-colors`}>
+    <main
+      style={
+        isFixedViewport && viewportHeight
+          ? { height: `${viewportHeight}px` }
+          : undefined
+      }
+      className={`${
+        isFixedViewport
+          ? "fixed inset-x-0 top-0 flex h-[100dvh] flex-col overflow-hidden overscroll-none"
+          : "min-h-[100dvh]"
+      } ${shell} transition-colors`}
+    >
       {activeCall && secret && profile && (
         <CallOverlay
           code={secret.code}
@@ -1777,8 +1903,18 @@ export default function Home() {
         </div>
       )}
 
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[540px] flex-col px-4 pb-5 pt-5 sm:px-5 sm:pb-7 sm:pt-7">
-        <header className="mb-5 flex items-center justify-between sm:mb-6">
+      <div
+        className={`mx-auto flex w-full max-w-[540px] flex-col px-4 sm:px-5 ${
+          isFixedViewport
+            ? "min-h-0 flex-1 overflow-hidden pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:pt-4"
+            : "min-h-[100dvh] pb-5 pt-5 sm:pb-7 sm:pt-7"
+        }`}
+      >
+        <header
+          className={`flex shrink-0 items-center justify-between ${
+            isFixedViewport ? "mb-2.5" : "mb-5 sm:mb-6"
+          }`}
+        >
           <button
             type="button"
             onClick={handleSecretTriggerTap}
@@ -1828,7 +1964,6 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => {
-                  setEmojiOpen(false);
                   setScreen(screen === "settings" ? "chat" : "settings");
                 }}
                 className={`relative rounded-full p-2.5 ${
@@ -2129,9 +2264,9 @@ export default function Home() {
 
         {/* WhatsApp-like Private Two-Person Chat */}
         {screen === "chat" && secret && profile && (
-          <section className="flex h-[calc(100dvh-94px)] flex-1 flex-col">
+          <section className="flex min-h-0 flex-1 flex-col">
             <div
-              className={`mb-2.5 flex items-center justify-between rounded-2xl border px-3.5 py-2.5 ${panel}`}
+              className={`mb-2 flex shrink-0 items-center justify-between rounded-2xl border px-3.5 py-2.5 ${panel}`}
             >
               <div className="flex min-w-0 items-center gap-3">
                 <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#e7dfd1] text-[#625b4d]">
@@ -2223,11 +2358,11 @@ export default function Home() {
             <div
               ref={chatScrollRef}
               onScroll={handleChatScroll}
-              className="relative flex-1 space-y-2.5 overflow-y-auto pb-3 pr-0.5"
+              className="relative min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain pb-2 pr-0.5"
               aria-live="polite"
             >
               {messages.length === 0 && (
-                <div className="flex h-full min-h-[240px] flex-col items-center justify-center text-center">
+                <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center">
                   <div
                     className={`mb-4 flex h-14 w-14 items-center justify-center rounded-full ${
                       dark ? "bg-[#30312d]" : "bg-[#ebe6dc]"
@@ -2245,224 +2380,38 @@ export default function Home() {
               )}
 
               {messages.map((message, idx) => {
-                const mine = message.sender === profile.role;
                 const prev = idx > 0 ? messages[idx - 1] : null;
                 const showDate =
                   !prev ||
                   new Date(prev.createdAt).toDateString() !==
                     new Date(message.createdAt).toDateString();
 
-                if (message.msgType === "call") {
-                  const missed = message.callMeta?.outcome !== "completed";
-                  return (
-                    <div key={message.id}>
-                      {showDate && (
-                        <div className="my-2 flex justify-center">
-                          <span
-                            className={`rounded-full px-3 py-0.5 text-[10px] ${
-                              dark
-                                ? "bg-[#30312d] text-[#aaa79e]"
-                                : "bg-[#ebe6dc] text-[#898477]"
-                            }`}
-                          >
-                            {formatDayLabel(message.createdAt)}
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex justify-center py-1">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] ${
-                            dark
-                              ? "border-[#41413c] bg-[#2b2c29] text-[#cbc6bb]"
-                              : "border-[#e6dfd2] bg-[#fffdf8] text-[#5e584c]"
-                          }`}
-                        >
-                          {missed ? (
-                            <PhoneMissed size={13} className="text-red-500" />
-                          ) : message.callMeta?.callType === "video" ? (
-                            <Video size={13} />
-                          ) : (
-                            <Phone size={13} />
-                          )}
-                          <span>{message.text}</span>
-                          <span className={muted}>
-                            ·{" "}
-                            {new Date(message.createdAt).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                  );
-                }
-
-                const jumbo =
-                  message.msgType === "text" && isJumboEmoji(message.text);
-
                 return (
-                  <div key={message.id}>
-                    {showDate && (
-                      <div className="my-2 flex justify-center">
-                        <span
-                          className={`rounded-full px-3 py-0.5 text-[10px] ${
-                            dark
-                              ? "bg-[#30312d] text-[#aaa79e]"
-                              : "bg-[#ebe6dc] text-[#898477]"
-                          }`}
-                        >
-                          {formatDayLabel(message.createdAt)}
-                        </span>
-                      </div>
-                    )}
-                    <div
-                      className={`group flex items-end gap-1.5 ${
-                        mine ? "justify-end" : "justify-start"
-                      }`}
-                    >
-                      {mine && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReplyingTo({
-                              id: message.id,
-                              sender: message.sender,
-                              preview:
-                                message.msgType === "image"
-                                  ? message.text || "Photo"
-                                  : message.text.slice(0, 80),
-                            })
-                          }
-                          aria-label="Reply to message"
-                          className={`mb-1 rounded-full p-1 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 ${muted}`}
-                        >
-                          <Reply size={13} />
-                        </button>
-                      )}
-
-                      <div
-                        className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 ${
-                          mine
-                            ? "rounded-br-sm bg-[#5e584a] text-white"
-                            : dark
-                            ? "rounded-bl-sm bg-[#353631]"
-                            : "rounded-bl-sm border border-[#ebe5da] bg-white"
-                        }`}
-                      >
-                        {message.replyTo && (
-                          <div
-                            className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-[11px] ${
-                              mine
-                                ? "border-white/50 bg-black/15 text-white/85"
-                                : dark
-                                ? "border-[#a89b84] bg-black/20 text-[#ccc7bc]"
-                                : "border-[#8c7d65] bg-[#f4efe6] text-[#5e584c]"
-                            }`}
-                          >
-                            <span className="block font-semibold">
-                              {message.replyTo.sender === profile.role
-                                ? "You"
-                                : partnerDisplay}
-                            </span>
-                            <span className="line-clamp-1">
-                              {message.replyTo.preview}
-                            </span>
-                          </div>
-                        )}
-
-                        {message.msgType === "image" && message.media && (
-                          <div className="mb-1.5">
-                            <EncryptedImage
-                              code={secret.code}
-                              attachment={message.media}
-                              cachedUrl={mediaUrlCacheRef.current.get(
-                                message.media.mediaId
-                              )}
-                              onCacheUrl={cacheMediaUrl}
-                              onPreview={setPreviewImageUrl}
-                              dark={dark}
-                            />
-                          </div>
-                        )}
-
-                        {message.text && (
-                          <p
-                            className={`whitespace-pre-wrap break-words leading-relaxed ${
-                              jumbo ? "text-3xl leading-snug" : "text-[14px]"
-                            }`}
-                          >
-                            {message.text}
-                          </p>
-                        )}
-
-                        <div
-                          className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${
-                            mine ? "text-white/70" : muted
-                          }`}
-                        >
-                          <span>
-                            {new Date(message.createdAt).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                          {mine && message.status === "sending" && (
-                            <Clock size={11} aria-label="Sending" />
-                          )}
-                          {mine && message.status === "sent" && (
-                            <Check size={12} aria-label="Sent" />
-                          )}
-                          {mine && message.status === "delivered" && (
-                            <CheckCheck size={12} aria-label="Delivered" />
-                          )}
-                          {mine && message.status === "read" && (
-                            <CheckCheck
-                              size={12}
-                              className="text-sky-300"
-                              aria-label="Read"
-                            />
-                          )}
-                          {mine && message.status === "failed" && (
-                            <button
-                              type="button"
-                              onClick={() => void retryMessage(message)}
-                              className="inline-flex items-center gap-1 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-medium text-red-200 underline"
-                            >
-                              <AlertCircle size={11} />
-                              <span>Failed · Retry</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {!mine && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReplyingTo({
-                              id: message.id,
-                              sender: message.sender,
-                              preview:
-                                message.msgType === "image"
-                                  ? message.text || "Photo"
-                                  : message.text.slice(0, 80),
-                            })
-                          }
-                          aria-label="Reply to message"
-                          className={`mb-1 rounded-full p-1 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 ${muted}`}
-                        >
-                          <Reply size={13} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                  <MessageBubble
+                    key={message.id}
+                    message={message}
+                    showDate={showDate}
+                    myRole={profile.role}
+                    partnerDisplay={partnerDisplay}
+                    code={secret.code}
+                    dark={dark}
+                    mutedClass={muted}
+                    cachedMediaUrl={
+                      message.media
+                        ? mediaUrlCacheRef.current.get(message.media.mediaId)
+                        : undefined
+                    }
+                    onCacheMediaUrl={cacheMediaUrl}
+                    onPreviewImage={setPreviewImageUrl}
+                    onReply={setReplyingTo}
+                    onRetry={(msg) => void retryMessage(msg)}
+                  />
                 );
               })}
             </div>
 
             {unreadCount > 0 && (
-              <div className="mb-2 flex justify-center">
+              <div className="my-1.5 flex shrink-0 justify-center">
                 <button
                   type="button"
                   onClick={() => scrollToBottom(true)}
@@ -2478,114 +2427,27 @@ export default function Home() {
             )}
 
             {notice && (
-              <p className={`mb-1.5 text-center text-xs ${muted}`}>{notice}</p>
+              <p className={`mb-1 shrink-0 text-center text-xs ${muted}`}>
+                {notice}
+              </p>
             )}
 
-            <div className="sticky bottom-1">
-              {emojiOpen && (
-                <EmojiPicker
-                  dark={dark}
-                  onSelect={insertEmoji}
-                  onClose={() => setEmojiOpen(false)}
-                />
-              )}
-
-              {replyingTo && (
-                <div
-                  className={`mb-1.5 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${panel}`}
-                >
-                  <div className="min-w-0 border-l-2 border-[#8c7d65] pl-2.5">
-                    <p className="font-semibold">
-                      Replying to{" "}
-                      {replyingTo.sender === profile.role
-                        ? "yourself"
-                        : partnerDisplay}
-                    </p>
-                    <p className={`truncate ${muted}`}>{replyingTo.preview}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setReplyingTo(null)}
-                    aria-label="Cancel reply"
-                    className={`p-1 ${muted}`}
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-              )}
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleImagePicked(e)}
-                className="hidden"
-              />
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void send();
-                }}
-                className={`flex items-end gap-1 rounded-2xl border p-1.5 ${panel}`}
-              >
-                <button
-                  type="button"
-                  data-emoji-toggle="true"
-                  onClick={() => setEmojiOpen((open) => !open)}
-                  aria-label="Toggle emoji picker"
-                  aria-expanded={emojiOpen}
-                  className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-xl ${
-                    emojiOpen
-                      ? dark
-                        ? "bg-[#45453e] text-white"
-                        : "bg-[#efe9de] text-[#292821]"
-                      : muted
-                  }`}
-                >
-                  <Smile size={19} />
-                </button>
-                <button
-                  type="button"
-                  disabled={uploadingMedia}
-                  onClick={() => {
-                    pickingMediaRef.current = true;
-                    fileInputRef.current?.click();
-                  }}
-                  aria-label="Send photo"
-                  className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${muted}`}
-                >
-                  <ImageIcon size={18} />
-                </button>
-                <textarea
-                  ref={textareaRef}
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  }}
-                  rows={1}
-                  maxLength={3000}
-                  placeholder={uploadingMedia ? "Encrypting photo…" : "Message…"}
-                  className={`max-h-28 min-h-[40px] flex-1 resize-y bg-transparent px-1.5 py-2 text-sm outline-none ${
-                    dark
-                      ? "placeholder:text-[#99968c]"
-                      : "placeholder:text-[#a19a8d]"
-                  }`}
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || uploadingMedia}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#625b4d] text-white disabled:opacity-40"
-                  aria-label="Send message"
-                >
-                  <Send size={17} />
-                </button>
-              </form>
-            </div>
+            <ChatComposer
+              dark={dark}
+              panelClass={panel}
+              mutedClass={muted}
+              myRole={profile.role}
+              partnerDisplay={partnerDisplay}
+              replyingTo={replyingTo}
+              uploadingMedia={uploadingMedia}
+              onCancelReply={() => setReplyingTo(null)}
+              onTyping={sendTypingSignal}
+              onSendText={(txt) => void sendTextMessage(txt)}
+              onPickImage={(file, caption) =>
+                void handleImagePicked(file, caption)
+              }
+              onMediaPickerOpen={handleMediaPickerOpen}
+            />
           </section>
         )}
 

@@ -19,6 +19,8 @@ const DB_NAME = "little-space-local";
 const VERSION = 3;
 
 const writeQueues = new Map<string, Promise<void>>();
+const pendingSaveTimers = new Map<string, number>();
+const pendingSaveData = new Map<string, { code: string; messages: ChatMessage[] }>();
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -175,6 +177,13 @@ export function saveMessages(
   code: string,
   messages: ChatMessage[]
 ): Promise<void> {
+  const existingTimer = pendingSaveTimers.get(room);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
+    pendingSaveTimers.delete(room);
+  }
+  pendingSaveData.delete(room);
+
   const prev = writeQueues.get(room) ?? Promise.resolve();
   const next = prev
     .catch(() => undefined)
@@ -191,6 +200,41 @@ export function saveMessages(
 
   writeQueues.set(room, next);
   return next;
+}
+
+export function scheduleSaveMessages(
+  room: string,
+  code: string,
+  messages: ChatMessage[],
+  delayMs = 400
+): void {
+  pendingSaveData.set(room, { code, messages });
+  const existingTimer = pendingSaveTimers.get(room);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
+  }
+  const timer = window.setTimeout(() => {
+    pendingSaveTimers.delete(room);
+    const data = pendingSaveData.get(room);
+    if (data) {
+      pendingSaveData.delete(room);
+      void saveMessages(room, data.code, data.messages);
+    }
+  }, delayMs);
+  pendingSaveTimers.set(room, timer);
+}
+
+export async function flushScheduledSaves(room: string): Promise<void> {
+  const existingTimer = pendingSaveTimers.get(room);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
+    pendingSaveTimers.delete(room);
+  }
+  const data = pendingSaveData.get(room);
+  if (data) {
+    pendingSaveData.delete(room);
+    await saveMessages(room, data.code, data.messages);
+  }
 }
 
 export async function loadMessages(

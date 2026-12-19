@@ -28,6 +28,7 @@ export interface Vault {
   salt: string;
   iv: string;
   data: string;
+  iter?: number;
 }
 
 export interface GestureVault {

@@ -98,7 +98,7 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
   }
 
   return (
-    <section className="flex h-[calc(100dvh-94px)] flex-1 flex-col">
+    <section className="flex min-h-0 flex-1 flex-col">
       <div
         className={`mb-3 flex items-center justify-between rounded-2xl border px-4 py-3 ${panel}`}
       >
@@ -135,7 +135,7 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
 
       <div
         ref={scrollRef}
-        className="flex-1 space-y-3 overflow-y-auto pb-3 pr-0.5"
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pb-3 pr-0.5"
       >
         {messages.map((m) => {
           const isUser = m.role === "user";

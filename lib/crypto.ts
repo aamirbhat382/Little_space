@@ -191,7 +191,8 @@ export async function decryptBytes(
 
 async function deriveWrappingKey(
   passphrase: string,
-  salt: Uint8Array
+  salt: Uint8Array,
+  iterations = 120000
 ): Promise<CryptoKey> {
   const material = await crypto.subtle.importKey(
     "raw",
@@ -205,7 +206,7 @@ async function deriveWrappingKey(
     {
       name: "PBKDF2",
       salt: asArrayBuffer(salt),
-      iterations: 310000,
+      iterations,
       hash: "SHA-256",
     },
     material,
@@ -218,11 +219,12 @@ async function deriveWrappingKey(
 export async function wrapVault(
   passphrase: string,
   payload: string
-): Promise<{ salt: string; iv: string; data: string }> {
+): Promise<{ salt: string; iv: string; data: string; iter: number }> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
+  const iter = 120000;
 
-  const key = await deriveWrappingKey(passphrase, salt);
+  const key = await deriveWrappingKey(passphrase, salt, iter);
 
   const data = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv: asArrayBuffer(iv) },
@@ -234,16 +236,18 @@ export async function wrapVault(
     salt: toBase64Url(salt),
     iv: toBase64Url(iv),
     data: toBase64Url(new Uint8Array(data)),
+    iter,
   };
 }
 
 export async function unwrapVault(
   passphrase: string,
-  vault: { salt: string; iv: string; data: string }
+  vault: { salt: string; iv: string; data: string; iter?: number }
 ): Promise<string> {
   const key = await deriveWrappingKey(
     passphrase,
-    fromBase64Url(vault.salt)
+    fromBase64Url(vault.salt),
+    vault.iter ?? 310000
   );
 
   const plain = await crypto.subtle.decrypt(

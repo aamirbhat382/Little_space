@@ -1,10 +1,11 @@
 {
-  "/api/health/route": "app/api/health/route.js",
-  "/api/push/config/route": "app/api/push/config/route.js",
+  "/api/messages/route": "app/api/messages/route.js",
   "/api/calls/route": "app/api/calls/route.js",
   "/api/room/status/route": "app/api/room/status/route.js",
-  "/api/messages/route": "app/api/messages/route.js",
   "/manifest.webmanifest/route": "app/manifest.webmanifest/route.js",
+  "/api/push/config/route": "app/api/push/config/route.js",
+  "/api/room/create/route": "app/api/room/create/route.js",
+  "/api/room/join/route": "app/api/room/join/route.js",
   "/api/messages/status/route": "app/api/messages/status/route.js",
   "/page": "app/page.js"
 }
