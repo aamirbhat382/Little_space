@@ -329,6 +329,11 @@ export async function loadMessages(
           typeof item.editedAt === "number" && Number.isFinite(item.editedAt)
             ? item.editedAt
             : undefined,
+        viewedOnceAt:
+          typeof item.viewedOnceAt === "number" &&
+          Number.isFinite(item.viewedOnceAt)
+            ? item.viewedOnceAt
+            : undefined,
         status: normalizeStatus(item.status),
         replyTo: item.replyTo,
         media: item.media,
@@ -493,6 +498,7 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         notificationsEnabled: false,
         autoLockOnHide: true,
         chatTheme: "warm-paper",
+        chatWallpaper: "as-doodle",
       };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
@@ -502,12 +508,14 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         parsed.autoLockOnHide === undefined ? true : Boolean(parsed.autoLockOnHide),
       chatTheme:
         typeof parsed.chatTheme === "string" ? parsed.chatTheme : "warm-paper",
+      chatWallpaper: parsed.chatWallpaper === "none" ? "none" : "as-doodle",
     };
   } catch {
     return {
       notificationsEnabled: false,
       autoLockOnHide: true,
       chatTheme: "warm-paper",
+      chatWallpaper: "as-doodle",
     };
   }
 }

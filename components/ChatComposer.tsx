@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Check, Image as ImageIcon, Mic, Pencil, Send, Smile, Trash2, X } from "lucide-react";
+import { Check, EyeOff, Image as ImageIcon, Mic, Pencil, Send, Smile, Trash2, X } from "lucide-react";
 import { EmojiPicker } from "@/components/EmojiPicker";
 import type { ChatMessage, ReplyRef, Role } from "@/lib/types";
 
@@ -20,9 +20,10 @@ interface ChatComposerProps {
   onTyping: () => void;
   onSendText: (text: string) => void;
   onSubmitEdit: (message: ChatMessage, nextText: string) => void;
-  onPickImage: (file: File, caption: string) => void;
+  onPickImage: (file: File, caption: string, viewOnce: boolean) => void;
   onSendAudio: (bytes: Uint8Array, mime: string, durationSec: number) => void;
   onMediaPickerOpen: () => void;
+  onMediaPickerClose: () => void;
   onMicError: (message: string) => void;
 }
 
@@ -58,12 +59,19 @@ export function ChatComposer({
   onPickImage,
   onSendAudio,
   onMediaPickerOpen,
+  onMediaPickerClose,
   onMicError,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  const [pendingPhoto, setPendingPhoto] = useState<{
+    file: File;
+    previewUrl: string;
+    caption: string;
+    viewOnce: boolean;
+  } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -110,6 +118,14 @@ export function ChatComposer({
       cleanupRecording();
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingPhoto) {
+        URL.revokeObjectURL(pendingPhoto.previewUrl);
+      }
+    };
+  }, [pendingPhoto]);
 
   function autoResize(el: HTMLTextAreaElement) {
     el.style.height = "auto";
@@ -162,11 +178,35 @@ export function ChatComposer({
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
+    onMediaPickerClose();
     if (!file) return;
-    const caption = draft.trim();
+    if (pendingPhoto) {
+      URL.revokeObjectURL(pendingPhoto.previewUrl);
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setEmojiOpen(false);
+    setPendingPhoto({
+      file,
+      previewUrl,
+      caption: draft.trim(),
+      viewOnce: false,
+    });
+  }
+
+  function cancelPendingPhoto() {
+    if (!pendingPhoto) return;
+    URL.revokeObjectURL(pendingPhoto.previewUrl);
+    setPendingPhoto(null);
+  }
+
+  function sendPendingPhoto() {
+    if (!pendingPhoto || uploadingMedia) return;
+    const { file, previewUrl, caption, viewOnce } = pendingPhoto;
+    setPendingPhoto(null);
+    URL.revokeObjectURL(previewUrl);
     setDraft("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
-    onPickImage(file, caption);
+    onPickImage(file, caption.trim(), viewOnce);
   }
 
   async function startRecording() {
@@ -255,6 +295,102 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 pt-1">
+      {pendingPhoto && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col justify-between bg-black/90 p-4 text-white"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview photo before sending"
+        >
+          <div className="mx-auto flex w-full max-w-[540px] items-center justify-between">
+            <button
+              type="button"
+              onClick={cancelPendingPhoto}
+              aria-label="Cancel photo"
+              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+            >
+              <X size={20} />
+            </button>
+            <span className="text-sm font-medium">Preview photo</span>
+            <button
+              type="button"
+              onClick={() => {
+                onMediaPickerOpen();
+                fileInputRef.current?.click();
+              }}
+              className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+            >
+              Change
+            </button>
+          </div>
+
+          <div className="mx-auto flex min-h-0 w-full max-w-[540px] flex-1 items-center justify-center py-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={pendingPhoto.previewUrl}
+              alt="Photo preview before sending"
+              className="max-h-full max-w-full rounded-2xl object-contain"
+            />
+          </div>
+
+          <div className="mx-auto w-full max-w-[540px] space-y-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            {pendingPhoto.viewOnce && (
+              <p className="text-center text-[11px] text-white/75">
+                View-once photo · Disappears after being opened once
+              </p>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendPendingPhoto();
+              }}
+              className="flex items-center gap-2"
+            >
+              <button
+                type="button"
+                aria-pressed={pendingPhoto.viewOnce}
+                aria-label="Toggle view once"
+                title="View once"
+                onClick={() =>
+                  setPendingPhoto((prev) =>
+                    prev ? { ...prev, viewOnce: !prev.viewOnce } : null
+                  )
+                }
+                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl border px-3 text-xs font-medium transition ${
+                  pendingPhoto.viewOnce
+                    ? "border-amber-300 bg-amber-400/25 text-amber-100"
+                    : "border-white/20 bg-white/10 text-white/80 hover:bg-white/20"
+                }`}
+              >
+                <EyeOff size={15} />
+                <span>1×</span>
+              </button>
+              <input
+                type="text"
+                value={pendingPhoto.caption}
+                onChange={(e) =>
+                  setPendingPhoto((prev) =>
+                    prev ? { ...prev, caption: e.target.value } : null
+                  )
+                }
+                maxLength={500}
+                placeholder="Add a caption…"
+                className="h-11 min-w-0 flex-1 rounded-2xl border border-white/20 bg-white/10 px-4 text-sm text-white placeholder:text-white/60 outline-none focus:border-white/40"
+              />
+              <button
+                type="submit"
+                disabled={uploadingMedia}
+                aria-label="Send photo now"
+                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl px-4 text-sm font-medium disabled:opacity-40 ${accentClass}`}
+              >
+                <Send size={16} />
+                <span>Send</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {emojiOpen && (
         <EmojiPicker
           dark={dark}

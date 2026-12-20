@@ -211,11 +211,23 @@ export interface DecryptedDeleteItem {
   sender: Role;
 }
 
+export interface DecryptedViewOnceItem {
+  kind: "view-once";
+  rowId: string;
+  targetId: string;
+  sender: Role;
+  viewedAt: number;
+}
+
 const reactionDecryptCache = new Map<
   string,
   {
     ciphertext: string;
-    parsed: DecryptedReactionItem | DecryptedEditItem | DecryptedDeleteItem;
+    parsed:
+      | DecryptedReactionItem
+      | DecryptedEditItem
+      | DecryptedDeleteItem
+      | DecryptedViewOnceItem;
   }
 >();
 
@@ -253,6 +265,13 @@ export function deleteRowId(
   return deterministicRowUuid(`little-space-delete-v1:${targetMessageId}:${role}`);
 }
 
+export function viewOnceRowId(
+  targetMessageId: string,
+  role: Role
+): Promise<string> {
+  return deterministicRowUuid(`little-space-viewonce-v1:${targetMessageId}:${role}`);
+}
+
 export async function decryptEncryptedRow(
   code: string,
   row: EncryptedServerRow,
@@ -271,6 +290,7 @@ export async function decryptAnyServerRow(
   | DecryptedReactionItem
   | DecryptedEditItem
   | DecryptedDeleteItem
+  | DecryptedViewOnceItem
   | null
 > {
   const cachedControl = reactionDecryptCache.get(row.id);
@@ -284,6 +304,7 @@ export async function decryptAnyServerRow(
       targetId?: string;
       emoji?: string;
       editedAt?: number;
+      viewedAt?: number;
       id?: string;
       text?: string;
       sender?: Role;
@@ -334,6 +355,21 @@ export async function decryptAnyServerRow(
         rowId: row.id,
         targetId: plain.targetId,
         sender,
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
+    if (plain.kind === "view-once" && typeof plain.targetId === "string") {
+      const parsed: DecryptedViewOnceItem = {
+        kind: "view-once",
+        rowId: row.id,
+        targetId: plain.targetId,
+        sender,
+        viewedAt: Number(plain.viewedAt) || row.createdAt,
       };
       reactionDecryptCache.set(row.id, {
         ciphertext: row.ciphertext,
@@ -413,6 +449,7 @@ export interface FetchRoomMessagesResult {
   reactions: Array<{ targetId: string; sender: Role; emoji: string }>;
   edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }>;
   deletes: Array<{ targetId: string; sender: Role }>;
+  viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }>;
   ackedControlIds: string[];
   partnerName?: string;
 }
@@ -450,6 +487,7 @@ export async function fetchRoomMessages(
   const reactions: Array<{ targetId: string; sender: Role; emoji: string }> = [];
   const edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }> = [];
   const deletes: Array<{ targetId: string; sender: Role }> = [];
+  const viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }> = [];
   const ackedControlIds: string[] = [];
   let partnerName: string | undefined;
 
@@ -502,6 +540,18 @@ export async function fetchRoomMessages(
       continue;
     }
 
+    if (decrypted.kind === "view-once") {
+      viewOnces.push({
+        targetId: decrypted.targetId,
+        sender: decrypted.sender,
+        viewedAt: decrypted.viewedAt,
+      });
+      if (decrypted.sender !== myRole) {
+        ackedControlIds.push(decrypted.rowId);
+      }
+      continue;
+    }
+
     if (decrypted.partnerName) partnerName = decrypted.partnerName;
     messagesMap.set(decrypted.message.id, decrypted.message);
   }
@@ -513,6 +563,7 @@ export async function fetchRoomMessages(
     reactions,
     edits,
     deletes,
+    viewOnces,
     ackedControlIds,
     partnerName,
   };
@@ -651,6 +702,46 @@ export async function sendDeleteEvent(
   }
 }
 
+export async function sendViewOnceOpenedEvent(
+  code: string,
+  targetMessageId: string,
+  sender: Role,
+  viewedAt: number
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    viewOnceRowId(targetMessageId, sender),
+  ]);
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "view-once",
+      targetId: targetMessageId,
+      sender,
+      viewedAt,
+    })
+  );
+
+  await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: false,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: viewedAt,
+      },
+    }),
+  });
+}
+
 export async function pruneServerMessages(
   code: string,
   role: Role,
@@ -732,12 +823,15 @@ export async function uploadEncryptedImage(
   plainBytes: Uint8Array,
   mime: string,
   width?: number,
-  height?: number
+  height?: number,
+  viewOnce = false
 ): Promise<MediaAttachment> {
   const { roomId, authToken } = await roomCredentials(code);
   const mediaId = crypto.randomUUID();
   const { iv, encrypted } = await encryptBytes(code, plainBytes);
-  await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
+  if (!viewOnce) {
+    await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
+  }
   const body = new Uint8Array(encrypted.byteLength);
   body.set(encrypted);
 
@@ -757,7 +851,14 @@ export async function uploadEncryptedImage(
     throw new Error(errBody?.error || "Could not upload image");
   }
 
-  return { mediaId, iv, mime, width, height };
+  return {
+    mediaId,
+    iv,
+    mime,
+    width,
+    height,
+    viewOnce: viewOnce || undefined,
+  };
 }
 
 export async function uploadEncryptedAudio(
@@ -860,6 +961,36 @@ export async function downloadEncryptedMediaUrl(
 }
 
 export const downloadEncryptedImage = downloadEncryptedMediaUrl;
+
+export async function downloadViewOnceImageUrl(
+  code: string,
+  attachment: MediaAttachment
+): Promise<string> {
+  const { roomId, authToken } = await roomCredentials(code);
+  const response = await fetch(
+    `/api/media?mediaId=${encodeURIComponent(attachment.mediaId)}`,
+    {
+      headers: {
+        "x-room-id": roomId,
+        Authorization: `Bearer ${authToken}`,
+      },
+      cache: "no-store",
+    }
+  );
+  if (!response.ok) {
+    throw new Error("This view-once photo is no longer available");
+  }
+  const encrypted = new Uint8Array(await response.arrayBuffer());
+  const plain = await decryptBytes(code, attachment.iv, encrypted);
+  // Delete temporary encrypted blob immediately after decrypting into memory
+  void deleteMediaOnServer(code, attachment.mediaId);
+  const copy = new Uint8Array(plain.byteLength);
+  copy.set(plain);
+  const blob = new Blob([copy.buffer], {
+    type: attachment.mime || "application/octet-stream",
+  });
+  return URL.createObjectURL(blob);
+}
 
 export async function sendCallSignal(
   code: string,

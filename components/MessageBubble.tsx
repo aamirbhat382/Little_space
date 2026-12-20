@@ -1,12 +1,15 @@
 "use client";
 
-import { memo, useRef, useState, type TouchEvent } from "react";
+import { memo, useEffect, useRef, useState, type TouchEvent } from "react";
 import {
   AlertCircle,
   Check,
   CheckCheck,
   Clock,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   MoreHorizontal,
   Pencil,
   Phone,
@@ -53,9 +56,46 @@ function formatDayLabel(ts: number): string {
 }
 
 function previewForReply(message: ChatMessage): string {
-  if (message.msgType === "image") return message.text || "Photo";
+  if (message.msgType === "image") {
+    return message.media?.viewOnce ? "View-once photo" : message.text || "Photo";
+  }
   if (message.msgType === "audio") return "Voice note";
   return message.text.slice(0, 80);
+}
+
+const URL_SPLIT_RE = /(https?:\/\/[^\s<>]+|www\.[^\s<>]+)/gi;
+
+function renderMessageText(text: string, mine: boolean) {
+  const parts = text.split(URL_SPLIT_RE);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (/^(https?:\/\/|www\.)/i.test(part)) {
+      const match = part.match(/^(.*?)([.,!?;:)]*)$/);
+      const rawUrl = match?.[1] || part;
+      const trailing = match?.[2] || "";
+      const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      return (
+        <span key={idx}>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={`underline underline-offset-2 break-all ${
+              mine
+                ? "text-white decoration-white/75 hover:decoration-white"
+                : "text-sky-600 dark:text-sky-300 decoration-sky-500/60"
+            }`}
+          >
+            {rawUrl}
+          </a>
+          {trailing}
+        </span>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
 }
 
 interface MessageBubbleProps {
@@ -68,9 +108,11 @@ interface MessageBubbleProps {
   theme: ChatTheme;
   mutedClass: string;
   menuOpen: boolean;
+  highlighted?: boolean;
   cachedMediaUrl?: string;
   onCacheMediaUrl: (mediaId: string, url: string) => void;
   onPreviewImage: (url: string, attachment?: MediaAttachment) => void;
+  onOpenViewOnce: (msg: ChatMessage) => void;
   onSaveImage: (msg: ChatMessage, cachedUrl?: string) => void;
   onReply: (ref: ReplyRef) => void;
   onEdit: (msg: ChatMessage) => void;
@@ -90,9 +132,11 @@ export const MessageBubble = memo(function MessageBubble({
   theme,
   mutedClass,
   menuOpen,
+  highlighted = false,
   cachedMediaUrl,
   onCacheMediaUrl,
   onPreviewImage,
+  onOpenViewOnce,
   onSaveImage,
   onReply,
   onEdit,
@@ -108,6 +152,17 @@ export const MessageBubble = memo(function MessageBubble({
     null
   );
   const lastTapRef = useRef<number>(0);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressedRef = useRef(false);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearLongPressTimer, []);
 
   if (message.msgType === "call") {
     const missed = message.callMeta?.outcome !== "completed";
@@ -167,6 +222,16 @@ export const MessageBubble = memo(function MessageBubble({
     const t = e.touches[0];
     if (!t) return;
     touchStartRef.current = { x: t.clientX, y: t.clientY, swiping: false };
+    longPressedRef.current = false;
+    clearLongPressTimer();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressedRef.current = true;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(12);
+      }
+      onToggleMenu(message.id);
+    }, 420);
   };
 
   const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
@@ -175,6 +240,10 @@ export const MessageBubble = memo(function MessageBubble({
     if (!start || !t) return;
     const dx = t.clientX - start.x;
     const dy = Math.abs(t.clientY - start.y);
+
+    if (Math.abs(dx) > 8 || dy > 8) {
+      clearLongPressTimer();
+    }
 
     if (!start.swiping) {
       if (dx > 12 && dx > dy * 1.4) {
@@ -193,6 +262,7 @@ export const MessageBubble = memo(function MessageBubble({
   };
 
   const handleTouchEnd = () => {
+    clearLongPressTimer();
     if (swipeXRef.current >= 40) {
       triggerReply();
     }
@@ -202,6 +272,10 @@ export const MessageBubble = memo(function MessageBubble({
   };
 
   const handleBubbleTap = () => {
+    if (longPressedRef.current) {
+      longPressedRef.current = false;
+      return;
+    }
     const now = Date.now();
     if (now - lastTapRef.current < 280) {
       lastTapRef.current = 0;
@@ -235,6 +309,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <div
+      data-message-id={message.id}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -280,8 +355,14 @@ export const MessageBubble = memo(function MessageBubble({
           }
           onClick={handleBubbleTap}
           onDoubleClick={() => onReact(message.id, "❤️")}
-          className={`relative max-w-[82%] select-text rounded-2xl px-3.5 py-2.5 ${
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onToggleMenu(menuOpen ? null : message.id);
+          }}
+          className={`relative max-w-[82%] select-none sm:select-text rounded-2xl px-3.5 py-2.5 ${
             swipeX === 0 ? "transition-transform duration-150" : ""
+          } ${
+            highlighted ? "ring-2 ring-amber-400/80 ring-offset-1" : ""
           } ${
             mine
               ? `rounded-br-sm ${dark ? theme.myBubbleDark : theme.myBubbleLight}`
@@ -309,15 +390,53 @@ export const MessageBubble = memo(function MessageBubble({
 
           {message.msgType === "image" && message.media && (
             <div className="mb-1.5">
-              <EncryptedImage
-                code={code}
-                attachment={message.media}
-                cachedUrl={cachedMediaUrl}
-                deleteAfterLocalSave={!mine}
-                onCacheUrl={onCacheMediaUrl}
-                onPreview={onPreviewImage}
-                dark={dark}
-              />
+              {message.media.viewOnce ? (
+                message.viewedOnceAt ? (
+                  <div
+                    className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs italic opacity-80 ${
+                      mine
+                        ? "bg-white/15 text-white"
+                        : dark
+                        ? "bg-black/25 text-[#aaa79e]"
+                        : "bg-black/5 text-[#787266]"
+                    }`}
+                  >
+                    <EyeOff size={14} />
+                    <span>Opened</span>
+                  </div>
+                ) : mine ? (
+                  <div className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs font-medium text-white">
+                    <EyeOff size={14} />
+                    <span>Photo · View once</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenViewOnce(message);
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition active:scale-[0.98] ${
+                      dark
+                        ? "border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                        : "border-amber-600/30 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20"
+                    }`}
+                  >
+                    <Eye size={15} />
+                    <span>View-once photo · Tap to open</span>
+                  </button>
+                )
+              ) : (
+                <EncryptedImage
+                  code={code}
+                  attachment={message.media}
+                  cachedUrl={cachedMediaUrl}
+                  deleteAfterLocalSave={!mine}
+                  onCacheUrl={onCacheMediaUrl}
+                  onPreview={onPreviewImage}
+                  dark={dark}
+                />
+              )}
             </div>
           )}
 
@@ -335,13 +454,13 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           )}
 
-          {message.text && (
+          {message.text && !(message.msgType === "image" && message.media?.viewOnce) && (
             <p
               className={`whitespace-pre-wrap break-words leading-relaxed ${
                 jumbo ? "text-3xl leading-snug" : "text-[14px]"
               }`}
             >
-              {message.text}
+              {renderMessageText(message.text, mine)}
             </p>
           )}
 
@@ -466,6 +585,18 @@ export const MessageBubble = memo(function MessageBubble({
             >
               <Reply size={12} /> Reply
             </button>
+            {message.text && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(message.text).catch(() => undefined);
+                  onToggleMenu(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
+              >
+                <Copy size={12} /> Copy
+              </button>
+            )}
             {mine && (message.msgType === "text" || message.msgType === "image") && (
               <button
                 type="button"
@@ -478,18 +609,20 @@ export const MessageBubble = memo(function MessageBubble({
                 <Pencil size={12} /> Edit
               </button>
             )}
-            {message.msgType === "image" && message.media && (
-              <button
-                type="button"
-                onClick={() => {
-                  onSaveImage(message, cachedMediaUrl);
-                  onToggleMenu(null);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
-              >
-                <Download size={12} /> Save
-              </button>
-            )}
+            {message.msgType === "image" &&
+              message.media &&
+              !message.media.viewOnce && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveImage(message, cachedMediaUrl);
+                    onToggleMenu(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
+                >
+                  <Download size={12} /> Save
+                </button>
+              )}
             <button
               type="button"
               onClick={() => {

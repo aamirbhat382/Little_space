@@ -13,6 +13,7 @@ interface EncryptedImageProps {
   onCacheUrl: (mediaId: string, url: string) => void;
   onPreview: (url: string, attachment: MediaAttachment) => void;
   dark: boolean;
+  square?: boolean;
 }
 
 export function EncryptedImage({
@@ -23,6 +24,7 @@ export function EncryptedImage({
   onCacheUrl,
   onPreview,
   dark,
+  square = false,
 }: EncryptedImageProps) {
   const [url, setUrl] = useState<string | null>(cachedUrl || null);
   const [failed, setFailed] = useState(false);
@@ -53,12 +55,14 @@ export function EncryptedImage({
   if (failed) {
     return (
       <div
-        className={`flex h-40 w-56 flex-col items-center justify-center gap-1.5 rounded-xl text-xs ${
+        className={`flex flex-col items-center justify-center gap-1.5 rounded-xl text-xs ${
+          square ? "aspect-square w-full" : "h-40 w-56"
+        } ${
           dark ? "bg-black/25 text-[#aaa79e]" : "bg-black/5 text-[#898477]"
         }`}
       >
         <ImageOff size={20} />
-        <span>Image unavailable</span>
+        {!square && <span>Image unavailable</span>}
       </div>
     );
   }
@@ -66,7 +70,9 @@ export function EncryptedImage({
   if (!url) {
     return (
       <div
-        className={`flex h-44 w-56 items-center justify-center rounded-xl ${
+        className={`flex items-center justify-center rounded-xl ${
+          square ? "aspect-square w-full" : "h-44 w-56"
+        } ${
           dark ? "bg-black/25" : "bg-black/5"
         }`}
       >
@@ -79,7 +85,9 @@ export function EncryptedImage({
     <button
       type="button"
       onClick={() => onPreview(url, attachment)}
-      className="block overflow-hidden rounded-xl focus:outline-none"
+      className={`block overflow-hidden rounded-xl focus:outline-none ${
+        square ? "aspect-square w-full" : ""
+      }`}
       aria-label="View full image"
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -88,7 +96,11 @@ export function EncryptedImage({
         alt="Shared photo"
         loading="lazy"
         decoding="async"
-        className="max-h-64 w-full max-w-[260px] rounded-xl object-cover"
+        className={
+          square
+            ? "h-full w-full rounded-xl object-cover"
+            : "max-h-64 w-full max-w-[260px] rounded-xl object-cover"
+        }
       />
     </button>
   );

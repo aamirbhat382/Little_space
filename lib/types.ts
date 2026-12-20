@@ -17,6 +17,7 @@ export interface MediaAttachment {
   width?: number;
   height?: number;
   durationSec?: number;
+  viewOnce?: boolean;
 }
 
 export interface CallLogMeta {
@@ -50,6 +51,7 @@ export interface ChatMessage {
   msgType: MessageKind;
   createdAt: number;
   editedAt?: number;
+  viewedOnceAt?: number;
   status: MessageStatus;
   replyTo?: ReplyRef;
   media?: MediaAttachment;
@@ -67,6 +69,7 @@ export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
   chatTheme?: string;
+  chatWallpaper?: "as-doodle" | "none";
 }
 
 export interface DecoyNote {
