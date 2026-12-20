@@ -431,6 +431,7 @@ export const MessageBubble = memo(function MessageBubble({
                   code={code}
                   attachment={message.media}
                   cachedUrl={cachedMediaUrl}
+                  sending={message.status === "sending"}
                   deleteAfterLocalSave={!mine}
                   onCacheUrl={onCacheMediaUrl}
                   onPreview={onPreviewImage}

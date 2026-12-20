@@ -281,6 +281,7 @@ export default function Home() {
   const holdTimerRef = useRef<number | null>(null);
   const holdTriggeredRef = useRef(false);
   const mediaUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const pendingUploadFilesRef = useRef<Map<string, File>>(new Map());
   const realtimeChannelRef = useRef<RealtimeChannel | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef(0);
@@ -1237,7 +1238,9 @@ export default function Home() {
     };
 
     const onFocus = () => {
-      pickingMediaRef.current = false;
+      window.setTimeout(() => {
+        pickingMediaRef.current = false;
+      }, 500);
       if (screenRef.current === "chat" && isAtBottomRef.current) {
         setUnreadCount(0);
       }
@@ -1296,6 +1299,7 @@ export default function Home() {
     messagesRef.current = [];
     notifiedIdsRef.current = new Set();
     retryingIdsRef.current = new Set();
+    pendingUploadFilesRef.current.clear();
     setSecret(null);
     setProfile(null);
     setMessages([]);
@@ -1341,7 +1345,9 @@ export default function Home() {
           void lockSpace();
         }
       } else if (document.visibilityState === "visible") {
-        pickingMediaRef.current = false;
+        window.setTimeout(() => {
+          pickingMediaRef.current = false;
+        }, 500);
         if (secretRef.current && screenRef.current === "chat") {
           void refreshMessages();
         }
@@ -1733,7 +1739,35 @@ export default function Home() {
       const activeProfile = profileRef.current;
       if (!file || !activeSecret || !activeProfile) return;
 
-      setUploadingMedia(true);
+      const id = crypto.randomUUID();
+      const mediaId = crypto.randomUUID();
+      const instantUrl = URL.createObjectURL(file);
+      if (!viewOnce) {
+        cacheMediaUrl(mediaId, instantUrl);
+      }
+      pendingUploadFilesRef.current.set(id, file);
+
+      const initialMessage: ChatMessage = {
+        id,
+        text: caption,
+        sender: activeProfile.role,
+        msgType: "image",
+        createdAt: Date.now(),
+        status: "sending",
+        replyTo: replyingTo || undefined,
+        media: {
+          mediaId,
+          iv: "",
+          mime: file.type || "image/jpeg",
+          viewOnce: viewOnce || undefined,
+        },
+      };
+      setReplyingTo(null);
+
+      // Show instant preview in chat immediately without blocking the composer!
+      await commitMessages((prev) => [...prev, initialMessage], "immediate");
+      window.requestAnimationFrame(() => scrollToBottom(true));
+
       try {
         const compressed = await compressImageForEncryption(file);
         const attachment = await uploadEncryptedImage(
@@ -1742,57 +1776,67 @@ export default function Home() {
           compressed.mime,
           compressed.width,
           compressed.height,
-          viewOnce
+          viewOnce,
+          mediaId
         );
 
-        const id = crypto.randomUUID();
-        const message: ChatMessage = {
-          id,
-          text: caption,
-          sender: activeProfile.role,
-          msgType: "image",
-          createdAt: Date.now(),
-          status: "sending",
-          replyTo: replyingTo || undefined,
+        const readyMessage: ChatMessage = {
+          ...initialMessage,
           media: attachment,
         };
-        setReplyingTo(null);
-
-        await commitMessages((prev) => [...prev, message], "immediate");
-        window.requestAnimationFrame(() => scrollToBottom(true));
-
         const row = await buildEncryptedMessageRow(
           activeSecret.code,
-          message,
+          readyMessage,
           activeProfile.nickname
         );
         void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
-          message,
+          readyMessage,
           activeProfile.nickname,
           row
         );
+        pendingUploadFilesRef.current.delete(id);
+        if (viewOnce) {
+          URL.revokeObjectURL(instantUrl);
+        }
         setOnline(true);
         await commitMessages(
           (prev) =>
             prev.map((m) =>
               m.id === id
-                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                ? {
+                    ...m,
+                    media: attachment,
+                    status: m.status === "sending" ? "sent" : m.status,
+                  }
                 : m
             ),
           "immediate"
         );
       } catch (err) {
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+          "immediate"
+        );
         showTempNotice(
-          err instanceof Error ? err.message : "Could not send photo.",
+          err instanceof Error
+            ? `${err.message} — tap retry.`
+            : "Could not send photo — tap retry.",
           3500
         );
-      } finally {
-        setUploadingMedia(false);
       }
     },
-    [broadcastEncryptedRow, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+    [
+      broadcastEncryptedRow,
+      cacheMediaUrl,
+      commitMessages,
+      replyingTo,
+      scrollToBottom,
+      showTempNotice,
+    ]
   );
 
   const handleAudioRecorded = useCallback(
@@ -2137,15 +2181,39 @@ export default function Home() {
       );
 
       try {
+        let targetToSend = message;
+        if (
+          message.msgType === "image" &&
+          message.media &&
+          !message.media.iv
+        ) {
+          const pendingFile = pendingUploadFilesRef.current.get(message.id);
+          if (!pendingFile) {
+            throw new Error("Original photo file unavailable");
+          }
+          const compressed = await compressImageForEncryption(pendingFile);
+          const attachment = await uploadEncryptedImage(
+            activeSecret.code,
+            compressed.bytes,
+            compressed.mime,
+            compressed.width,
+            compressed.height,
+            Boolean(message.media.viewOnce),
+            message.media.mediaId
+          );
+          targetToSend = { ...message, media: attachment };
+          pendingUploadFilesRef.current.delete(message.id);
+        }
+
         const row = await buildEncryptedMessageRow(
           activeSecret.code,
-          message,
+          targetToSend,
           activeProfile.nickname
         );
         void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
-          message,
+          targetToSend,
           activeProfile.nickname,
           row
         );
@@ -2154,10 +2222,14 @@ export default function Home() {
           (prev) =>
             prev.map((m) =>
               m.id === message.id
-                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                ? {
+                    ...m,
+                    media: targetToSend.media,
+                    status: m.status === "sending" ? "sent" : m.status,
+                  }
                 : m
             ),
-          "debounced"
+          "immediate"
         );
       } catch {
         setOnline(false);

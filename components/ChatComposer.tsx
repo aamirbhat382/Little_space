@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { Check, EyeOff, Image as ImageIcon, Mic, Pencil, Send, Smile, Trash2, X } from "lucide-react";
 import { EmojiPicker } from "@/components/EmojiPicker";
 import type { ChatMessage, ReplyRef, Role } from "@/lib/types";
@@ -73,8 +73,8 @@ export function ChatComposer({
     viewOnce: boolean;
   } | null>(null);
 
+  const fileInputId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -312,16 +312,13 @@ export function ChatComposer({
               <X size={20} />
             </button>
             <span className="text-sm font-medium">Preview photo</span>
-            <button
-              type="button"
-              onClick={() => {
-                onMediaPickerOpen();
-                fileInputRef.current?.click();
-              }}
-              className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+            <label
+              htmlFor={fileInputId}
+              onPointerDown={onMediaPickerOpen}
+              className="cursor-pointer rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
             >
               Change
-            </button>
+            </label>
           </div>
 
           <div className="mx-auto flex min-h-0 w-full max-w-[540px] flex-1 items-center justify-center py-4">
@@ -448,14 +445,6 @@ export function ChatComposer({
         </div>
       )}
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleFileChange}
-        className="hidden"
-      />
-
       {recording ? (
         <div
           className={`flex items-center justify-between gap-2 rounded-2xl border p-2 ${panelClass}`}
@@ -507,18 +496,23 @@ export function ChatComposer({
           >
             <Smile size={19} />
           </button>
-          <button
-            type="button"
-            disabled={uploadingMedia}
-            onClick={() => {
-              onMediaPickerOpen();
-              fileInputRef.current?.click();
-            }}
+          <label
+            htmlFor={fileInputId}
             aria-label="Send photo"
-            className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${mutedClass}`}
+            title="Send photo"
+            className={`relative flex h-10 w-9 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl ${mutedClass}`}
           >
             <ImageIcon size={18} />
-          </button>
+            <input
+              id={fileInputId}
+              type="file"
+              accept="image/*"
+              onPointerDown={onMediaPickerOpen}
+              onClick={onMediaPickerOpen}
+              onChange={handleFileChange}
+              className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+            />
+          </label>
           <textarea
             ref={textareaRef}
             value={draft}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ImageOff, Loader2 } from "lucide-react";
+import { Image as ImageIcon, ImageOff, Loader2 } from "lucide-react";
 import { downloadEncryptedImage } from "@/lib/transport";
 import type { MediaAttachment } from "@/lib/types";
 
@@ -9,6 +9,7 @@ interface EncryptedImageProps {
   code: string;
   attachment: MediaAttachment;
   cachedUrl?: string;
+  sending?: boolean;
   deleteAfterLocalSave?: boolean;
   onCacheUrl: (mediaId: string, url: string) => void;
   onPreview: (url: string, attachment: MediaAttachment) => void;
@@ -20,6 +21,7 @@ export function EncryptedImage({
   code,
   attachment,
   cachedUrl,
+  sending = false,
   deleteAfterLocalSave = false,
   onCacheUrl,
   onPreview,
@@ -68,15 +70,25 @@ export function EncryptedImage({
   }
 
   if (!url) {
+    const ratio =
+      !square && attachment.width && attachment.height
+        ? `${attachment.width} / ${attachment.height}`
+        : undefined;
     return (
       <div
-        className={`flex items-center justify-center rounded-xl ${
-          square ? "aspect-square w-full" : "h-44 w-56"
-        } ${
-          dark ? "bg-black/25" : "bg-black/5"
-        }`}
+        style={ratio ? { aspectRatio: ratio } : undefined}
+        className={`relative flex items-center justify-center overflow-hidden rounded-xl ${
+          square
+            ? "aspect-square w-full"
+            : ratio
+            ? "max-h-64 w-56 max-w-[260px]"
+            : "h-44 w-56"
+        } ${dark ? "bg-black/25" : "bg-black/5"}`}
       >
-        <Loader2 size={20} className="animate-spin opacity-60" />
+        <ImageIcon size={24} className="opacity-25" />
+        <span className="absolute bottom-2 right-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+          <Loader2 size={13} className="animate-spin" />
+        </span>
       </div>
     );
   }
@@ -85,7 +97,7 @@ export function EncryptedImage({
     <button
       type="button"
       onClick={() => onPreview(url, attachment)}
-      className={`block overflow-hidden rounded-xl focus:outline-none ${
+      className={`relative block overflow-hidden rounded-xl focus:outline-none ${
         square ? "aspect-square w-full" : ""
       }`}
       aria-label="View full image"
@@ -102,6 +114,14 @@ export function EncryptedImage({
             : "max-h-64 w-full max-w-[260px] rounded-xl object-cover"
         }
       />
+      {sending && (
+        <span
+          aria-label="Uploading photo"
+          className="absolute bottom-2 right-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm"
+        >
+          <Loader2 size={13} className="animate-spin" />
+        </span>
+      )}
     </button>
   );
 }

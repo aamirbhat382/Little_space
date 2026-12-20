@@ -824,10 +824,11 @@ export async function uploadEncryptedImage(
   mime: string,
   width?: number,
   height?: number,
-  viewOnce = false
+  viewOnce = false,
+  presetMediaId?: string
 ): Promise<MediaAttachment> {
   const { roomId, authToken } = await roomCredentials(code);
-  const mediaId = crypto.randomUUID();
+  const mediaId = presetMediaId || crypto.randomUUID();
   const { iv, encrypted } = await encryptBytes(code, plainBytes);
   if (!viewOnce) {
     await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
