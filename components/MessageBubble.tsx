@@ -15,6 +15,8 @@ import {
   Phone,
   PhoneMissed,
   Reply,
+  Star,
+  Timer,
   Trash2,
   Video,
 } from "lucide-react";
@@ -115,9 +117,11 @@ interface MessageBubbleProps {
   onOpenViewOnce: (msg: ChatMessage) => void;
   onSaveImage: (msg: ChatMessage, cachedUrl?: string) => void;
   onReply: (ref: ReplyRef) => void;
+  onJumpToMessage?: (messageId: string) => void;
   onEdit: (msg: ChatMessage) => void;
   onRetry: (msg: ChatMessage) => void;
   onReact: (messageId: string, emoji: string) => void;
+  onToggleStar?: (msg: ChatMessage) => void;
   onUnsend: (msg: ChatMessage) => void;
   onToggleMenu: (messageId: string | null) => void;
 }
@@ -139,9 +143,11 @@ export const MessageBubble = memo(function MessageBubble({
   onOpenViewOnce,
   onSaveImage,
   onReply,
+  onJumpToMessage,
   onEdit,
   onRetry,
   onReact,
+  onToggleStar,
   onUnsend,
   onToggleMenu,
 }: MessageBubbleProps) {
@@ -318,10 +324,10 @@ export const MessageBubble = memo(function MessageBubble({
       {showDate && (
         <div className="my-2 flex justify-center">
           <span
-            className={`rounded-full px-3 py-0.5 text-[10px] ${
+            className={`rounded-full px-3 py-0.5 text-[10px] font-medium shadow-sm backdrop-blur-sm ${
               dark
-                ? "bg-[#30312d] text-[#aaa79e]"
-                : "bg-[#ebe6dc] text-[#898477]"
+                ? "bg-[#30312d]/85 text-[#aaa79e]"
+                : "bg-white/80 text-[#7d7669]"
             }`}
           >
             {formatDayLabel(message.createdAt)}
@@ -359,7 +365,7 @@ export const MessageBubble = memo(function MessageBubble({
             e.preventDefault();
             onToggleMenu(menuOpen ? null : message.id);
           }}
-          className={`relative max-w-[82%] select-none sm:select-text rounded-2xl px-3.5 py-2.5 ${
+          className={`relative max-w-[82%] select-none sm:select-text rounded-2xl px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.07)] ${
             swipeX === 0 ? "transition-transform duration-150" : ""
           } ${
             highlighted ? "ring-2 ring-amber-400/80 ring-offset-1" : ""
@@ -372,20 +378,28 @@ export const MessageBubble = memo(function MessageBubble({
           }`}
         >
           {message.replyTo && (
-            <div
-              className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-[11px] ${
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (message.replyTo?.id) {
+                  onJumpToMessage?.(message.replyTo.id);
+                }
+              }}
+              aria-label="Jump to replied message"
+              className={`mb-1.5 block w-full rounded-lg border-l-2 px-2.5 py-1 text-left text-[11px] transition active:opacity-75 ${
                 mine
-                  ? "border-white/50 bg-black/15 text-white/85"
+                  ? "border-white/50 bg-black/15 text-white/85 hover:bg-black/25"
                   : dark
-                  ? "border-[#a89b84] bg-black/20 text-[#ccc7bc]"
-                  : "border-[#8c7d65] bg-[#f4efe6] text-[#5e584c]"
+                  ? "border-[#a89b84] bg-black/20 text-[#ccc7bc] hover:bg-black/30"
+                  : "border-[#8c7d65] bg-[#f4efe6] text-[#5e584c] hover:bg-[#ebe3d5]"
               }`}
             >
               <span className="block font-semibold">
                 {message.replyTo.sender === myRole ? "You" : partnerDisplay}
               </span>
               <span className="line-clamp-1">{message.replyTo.preview}</span>
-            </div>
+            </button>
           )}
 
           {message.msgType === "image" && message.media && (
@@ -471,6 +485,16 @@ export const MessageBubble = memo(function MessageBubble({
             }`}
           >
             {message.editedAt && <span className="italic opacity-80">edited</span>}
+            {message.starred && (
+              <Star
+                size={10}
+                className="fill-amber-300 text-amber-300"
+                aria-label="Saved favorite"
+              />
+            )}
+            {Boolean(message.expiresAt) && (
+              <Timer size={10} className="opacity-75" aria-label="Disappearing message" />
+            )}
             <span>
               {new Date(message.createdAt).toLocaleTimeString([], {
                 hour: "2-digit",
@@ -624,6 +648,22 @@ export const MessageBubble = memo(function MessageBubble({
                   <Download size={12} /> Save
                 </button>
               )}
+            {onToggleStar && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleStar(message);
+                  onToggleMenu(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-black/5"
+              >
+                <Star
+                  size={12}
+                  className={message.starred ? "fill-amber-400 text-amber-400" : ""}
+                />{" "}
+                {message.starred ? "Saved" : "Save"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

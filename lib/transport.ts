@@ -14,6 +14,7 @@ import type {
   MessageKind,
   ReplyRef,
   Role,
+  RomanticMeta,
 } from "./types";
 
 export interface RoomStatusResponse {
@@ -43,12 +44,20 @@ function sleep(ms: number): Promise<void> {
 async function fetchWithRetry(
   input: string,
   init: RequestInit,
-  retries = 2
+  retries = 2,
+  timeoutMs = 10000
 ): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = !init.signal ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
     try {
-      const response = await fetch(input, init);
+      const response = await fetch(input, {
+        ...init,
+        signal: init.signal ?? controller?.signal,
+      });
       if (
         response.ok ||
         (response.status >= 400 && response.status < 500) ||
@@ -58,7 +67,12 @@ async function fetchWithRetry(
       }
       lastError = new Error(`Server returned ${response.status}`);
     } catch (error) {
-      lastError = error;
+      lastError =
+        error instanceof Error && error.name === "AbortError"
+          ? new Error("Request timed out")
+          : error;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
     if (attempt < retries) {
       await sleep(450 * Math.pow(2, attempt));
@@ -165,6 +179,7 @@ export async function buildEncryptedMessageRow(
       senderName: senderName || undefined,
       msgType: message.msgType,
       createdAt: message.createdAt,
+      expiresAt: message.expiresAt,
       text: message.text,
       replyTo: message.replyTo,
       media: message.media,
@@ -219,6 +234,20 @@ export interface DecryptedViewOnceItem {
   viewedAt: number;
 }
 
+export interface DecryptedHeartPulseItem {
+  kind: "heart-pulse";
+  rowId: string;
+  sender: Role;
+  sentAt: number;
+}
+
+export interface DecryptedRomanticMetaItem {
+  kind: "couple-meta";
+  rowId: string;
+  sender: Role;
+  meta: RomanticMeta;
+}
+
 const reactionDecryptCache = new Map<
   string,
   {
@@ -227,7 +256,9 @@ const reactionDecryptCache = new Map<
       | DecryptedReactionItem
       | DecryptedEditItem
       | DecryptedDeleteItem
-      | DecryptedViewOnceItem;
+      | DecryptedViewOnceItem
+      | DecryptedHeartPulseItem
+      | DecryptedRomanticMetaItem;
   }
 >();
 
@@ -272,6 +303,14 @@ export function viewOnceRowId(
   return deterministicRowUuid(`little-space-viewonce-v1:${targetMessageId}:${role}`);
 }
 
+export function heartPulseRowId(role: Role): Promise<string> {
+  return deterministicRowUuid(`little-space-heart-pulse-v1:${role}`);
+}
+
+export function romanticMetaRowId(): Promise<string> {
+  return deterministicRowUuid("little-space-romantic-meta-v1");
+}
+
 export async function decryptEncryptedRow(
   code: string,
   row: EncryptedServerRow,
@@ -291,6 +330,8 @@ export async function decryptAnyServerRow(
   | DecryptedEditItem
   | DecryptedDeleteItem
   | DecryptedViewOnceItem
+  | DecryptedHeartPulseItem
+  | DecryptedRomanticMetaItem
   | null
 > {
   const cachedControl = reactionDecryptCache.get(row.id);
@@ -305,12 +346,15 @@ export async function decryptAnyServerRow(
       emoji?: string;
       editedAt?: number;
       viewedAt?: number;
+      sentAt?: number;
+      meta?: RomanticMeta;
       id?: string;
       text?: string;
       sender?: Role;
       senderName?: string;
       msgType?: MessageKind;
       createdAt?: number;
+      expiresAt?: number;
       replyTo?: ReplyRef;
       media?: MediaAttachment;
       callMeta?: CallLogMeta;
@@ -378,6 +422,52 @@ export async function decryptAnyServerRow(
       return parsed;
     }
 
+    if (plain.kind === "heart-pulse") {
+      const parsed: DecryptedHeartPulseItem = {
+        kind: "heart-pulse",
+        rowId: row.id,
+        sender,
+        sentAt: Number(plain.sentAt) || row.createdAt,
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
+    if (plain.kind === "couple-meta" && plain.meta) {
+      const parsed: DecryptedRomanticMetaItem = {
+        kind: "couple-meta",
+        rowId: row.id,
+        sender,
+        meta: {
+          togetherSince:
+            typeof plain.meta.togetherSince === "string"
+              ? plain.meta.togetherSince
+              : "",
+          milestoneTitle:
+            typeof plain.meta.milestoneTitle === "string"
+              ? plain.meta.milestoneTitle
+              : "",
+          milestoneDate:
+            typeof plain.meta.milestoneDate === "string"
+              ? plain.meta.milestoneDate
+              : "",
+          pinnedNote:
+            typeof plain.meta.pinnedNote === "string"
+              ? plain.meta.pinnedNote
+              : "",
+          updatedAt: Number(plain.meta.updatedAt) || row.createdAt,
+        },
+      };
+      reactionDecryptCache.set(row.id, {
+        ciphertext: row.ciphertext,
+        parsed,
+      });
+      return parsed;
+    }
+
     const partnerName =
       sender !== myRole &&
       typeof plain.senderName === "string" &&
@@ -397,6 +487,10 @@ export async function decryptAnyServerRow(
         editedAt:
           typeof plain.editedAt === "number" && Number.isFinite(plain.editedAt)
             ? plain.editedAt
+            : undefined,
+        expiresAt:
+          typeof plain.expiresAt === "number" && Number.isFinite(plain.expiresAt)
+            ? plain.expiresAt
             : undefined,
         status: row.status || "sent",
         replyTo: plain.replyTo,
@@ -450,6 +544,8 @@ export interface FetchRoomMessagesResult {
   edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }>;
   deletes: Array<{ targetId: string; sender: Role }>;
   viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }>;
+  heartPulses: Array<{ sender: Role; sentAt: number }>;
+  romanticMeta?: RomanticMeta;
   ackedControlIds: string[];
   partnerName?: string;
 }
@@ -488,6 +584,8 @@ export async function fetchRoomMessages(
   const edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }> = [];
   const deletes: Array<{ targetId: string; sender: Role }> = [];
   const viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }> = [];
+  const heartPulses: Array<{ sender: Role; sentAt: number }> = [];
+  let romanticMeta: RomanticMeta | undefined;
   const ackedControlIds: string[] = [];
   let partnerName: string | undefined;
 
@@ -552,6 +650,24 @@ export async function fetchRoomMessages(
       continue;
     }
 
+    if (decrypted.kind === "heart-pulse") {
+      heartPulses.push({
+        sender: decrypted.sender,
+        sentAt: decrypted.sentAt,
+      });
+      if (decrypted.sender !== myRole) {
+        ackedControlIds.push(decrypted.rowId);
+      }
+      continue;
+    }
+
+    if (decrypted.kind === "couple-meta") {
+      if (!romanticMeta || decrypted.meta.updatedAt >= romanticMeta.updatedAt) {
+        romanticMeta = decrypted.meta;
+      }
+      continue;
+    }
+
     if (decrypted.partnerName) partnerName = decrypted.partnerName;
     messagesMap.set(decrypted.message.id, decrypted.message);
   }
@@ -564,6 +680,8 @@ export async function fetchRoomMessages(
     edits,
     deletes,
     viewOnces,
+    heartPulses,
+    romanticMeta,
     ackedControlIds,
     partnerName,
   };
@@ -740,6 +858,85 @@ export async function sendViewOnceOpenedEvent(
       },
     }),
   });
+}
+
+export async function sendHeartPulse(
+  code: string,
+  sender: Role,
+  sentAt: number
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    heartPulseRowId(sender),
+  ]);
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "heart-pulse",
+      sender,
+      sentAt,
+    })
+  );
+
+  await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: true,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: sentAt,
+      },
+    }),
+  });
+}
+
+export async function sendRomanticMeta(
+  code: string,
+  sender: Role,
+  meta: RomanticMeta
+): Promise<void> {
+  const [{ roomId, authToken }, id] = await Promise.all([
+    roomCredentials(code),
+    romanticMetaRowId(),
+  ]);
+  const ciphertext = await encryptMessage(
+    code,
+    JSON.stringify({
+      v: 3,
+      kind: "couple-meta",
+      sender,
+      meta,
+    })
+  );
+
+  const response = await fetchWithRetry("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId,
+      authToken,
+      upsert: true,
+      notifyRecipient: false,
+      message: {
+        id,
+        sender,
+        msgType: "text",
+        ciphertext,
+        createdAt: meta.updatedAt || Date.now(),
+      },
+    }),
+  });
+  if (!response.ok) {
+    throw new Error("Could not sync shared dates");
+  }
 }
 
 export async function pruneServerMessages(

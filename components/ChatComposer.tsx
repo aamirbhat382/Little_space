@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { Check, EyeOff, Image as ImageIcon, Mic, Pencil, Send, Smile, Trash2, X } from "lucide-react";
 import { EmojiPicker } from "@/components/EmojiPicker";
+import { loadDraft, saveDraft } from "@/lib/storage";
 import type { ChatMessage, ReplyRef, Role } from "@/lib/types";
 
 interface ChatComposerProps {
@@ -12,6 +13,7 @@ interface ChatComposerProps {
   accentClass: string;
   myRole: Role;
   partnerDisplay: string;
+  draftStorageRoom?: string;
   replyingTo: ReplyRef | null;
   editingMessage: ChatMessage | null;
   uploadingMedia: boolean;
@@ -48,6 +50,7 @@ export function ChatComposer({
   accentClass,
   myRole,
   partnerDisplay,
+  draftStorageRoom,
   replyingTo,
   editingMessage,
   uploadingMedia,
@@ -75,6 +78,7 @@ export function ChatComposer({
 
   const fileInputId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -96,6 +100,17 @@ export function ChatComposer({
     setRecording(false);
     setRecSec(0);
   };
+
+  useEffect(() => {
+    if (!draftStorageRoom || editingMessage) return;
+    const saved = loadDraft(draftStorageRoom);
+    setDraft(saved);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        autoResize(textareaRef.current);
+      }
+    });
+  }, [draftStorageRoom, editingMessage]);
 
   useEffect(() => {
     if (editingMessage) {
@@ -132,9 +147,22 @@ export function ChatComposer({
     el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
   }
 
+  function syncSelection(el: HTMLTextAreaElement) {
+    selectionRef.current = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+  }
+
   function handleChange(val: string) {
     setDraft(val);
-    if (textareaRef.current) autoResize(textareaRef.current);
+    if (!editingMessage && draftStorageRoom) {
+      saveDraft(draftStorageRoom, val);
+    }
+    if (textareaRef.current) {
+      syncSelection(textareaRef.current);
+      autoResize(textareaRef.current);
+    }
     if (val.trim()) onTyping();
   }
 
@@ -152,25 +180,55 @@ export function ChatComposer({
     }
     if (!trimmed) return;
     setDraft("");
+    if (draftStorageRoom) {
+      saveDraft(draftStorageRoom, "");
+    }
     setEmojiOpen(false);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     onSendText(trimmed);
   }
 
+  function toggleEmojiDrawer() {
+    const isCoarsePointer =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+    setEmojiOpen((open) => {
+      const next = !open;
+      if (next && isCoarsePointer) {
+        if (textareaRef.current) syncSelection(textareaRef.current);
+        textareaRef.current?.blur();
+      } else if (!next && !isCoarsePointer) {
+        window.requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+      return next;
+    });
+  }
+
   function insertEmoji(emoji: string) {
     const el = textareaRef.current;
+    const isCoarsePointer =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(pointer: coarse)").matches);
     if (!el) {
-      setDraft((prev) => prev + emoji);
+      const next = draft + emoji;
+      setDraft(next);
+      if (!editingMessage && draftStorageRoom) saveDraft(draftStorageRoom, next);
       return;
     }
-    const start = el.selectionStart ?? draft.length;
-    const end = el.selectionEnd ?? draft.length;
+    const start = el.selectionStart ?? selectionRef.current.start ?? draft.length;
+    const end = el.selectionEnd ?? selectionRef.current.end ?? draft.length;
     const nextValue = draft.slice(0, start) + emoji + draft.slice(end);
+    const cursor = start + emoji.length;
+    selectionRef.current = { start: cursor, end: cursor };
     setDraft(nextValue);
+    if (!editingMessage && draftStorageRoom) {
+      saveDraft(draftStorageRoom, nextValue);
+    }
     window.requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + emoji.length;
-      el.setSelectionRange(cursor, cursor);
+      if (!isCoarsePointer) {
+        el.focus();
+        el.setSelectionRange(cursor, cursor);
+      }
       autoResize(el);
     });
   }
@@ -205,6 +263,7 @@ export function ChatComposer({
     setPendingPhoto(null);
     URL.revokeObjectURL(previewUrl);
     setDraft("");
+    if (draftStorageRoom) saveDraft(draftStorageRoom, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     onPickImage(file, caption.trim(), viewOnce);
   }
@@ -478,15 +537,15 @@ export function ChatComposer({
             e.preventDefault();
             submitText();
           }}
-          className={`flex items-end gap-1 rounded-2xl border p-1.5 ${panelClass}`}
+          className={`flex items-end gap-1 rounded-[22px] border p-1.5 shadow-sm backdrop-blur-md transition ${panelClass}`}
         >
           <button
             type="button"
             data-emoji-toggle="true"
-            onClick={() => setEmojiOpen((open) => !open)}
+            onClick={toggleEmojiDrawer}
             aria-label="Toggle emoji picker"
             aria-expanded={emojiOpen}
-            className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-xl ${
+            className={`flex h-10 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl transition ${
               emojiOpen
                 ? dark
                   ? "bg-[#45453e] text-white"
@@ -517,6 +576,10 @@ export function ChatComposer({
             ref={textareaRef}
             value={draft}
             onChange={(e) => handleChange(e.target.value)}
+            onFocus={() => setEmojiOpen(false)}
+            onSelect={(e) => syncSelection(e.currentTarget)}
+            onKeyUp={(e) => syncSelection(e.currentTarget)}
+            onClick={(e) => syncSelection(e.currentTarget)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -526,7 +589,7 @@ export function ChatComposer({
             rows={1}
             maxLength={3000}
             placeholder={uploadingMedia ? "Encrypting…" : "Message…"}
-            className={`max-h-28 min-h-[40px] flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 outline-none ${
+            className={`max-h-28 min-h-[40px] flex-1 resize-none bg-transparent px-1.5 py-2 text-base sm:text-sm leading-5 outline-none ${
               dark
                 ? "placeholder:text-[#99968c]"
                 : "placeholder:text-[#a19a8d]"
@@ -536,7 +599,7 @@ export function ChatComposer({
             <button
               type="submit"
               disabled={uploadingMedia || (editingMessage.msgType === "text" && !draft.trim())}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Save edit"
             >
               <Check size={18} />
@@ -545,7 +608,7 @@ export function ChatComposer({
             <button
               type="submit"
               disabled={uploadingMedia}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Send message"
             >
               <Send size={17} />
@@ -555,7 +618,7 @@ export function ChatComposer({
               type="button"
               disabled={uploadingMedia}
               onClick={() => void startRecording()}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Record voice note"
             >
               <Mic size={18} />

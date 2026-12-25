@@ -4,7 +4,7 @@ import { memo } from "react";
 
 // Delicate WhatsApp-style repeating doodle tile blending A, S, tiny hearts, and sparkles
 const AS_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="168" height="168" viewBox="0 0 168 168">
-  <g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35">
+  <g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
     <path d="M22 36l6-17 6 17M24 31h8" transform="rotate(-12 28 28)"/>
     <path d="M74 22c-3-2-8-2-9 2-1 3 3 5 6 6 4 1 6 4 4 7-2 3-7 3-10 0" transform="rotate(10 74 29)"/>
     <path d="M126 30c0-3 2.5-5 5-5s4 2 4 4c0-2 1.5-4 4-4s5 2 5 5c0 5-9 10-9 10s-9-5-9-10z" transform="rotate(-8 135 32)"/>
@@ -38,7 +38,7 @@ export const ChatWallpaper = memo(function ChatWallpaper({
     <div
       aria-hidden="true"
       className={`pointer-events-none absolute inset-0 ${
-        dark ? "opacity-[0.06]" : "opacity-[0.075]"
+        dark ? "opacity-[0.07]" : "opacity-[0.085]"
       } ${className}`}
       style={{
         backgroundColor: "currentColor",

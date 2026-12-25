@@ -52,3 +52,21 @@ button {
 .ls-typing-dot {
   animation: lsTypingBounce 1.2s infinite ease-in-out;
 }
+
+@keyframes lsFloatHeart {
+  0% {
+    transform: translateY(8px) scale(0.75);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(-76px) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.ls-float-heart {
+  animation: lsFloatHeart 1.8s ease-out forwards;
+}

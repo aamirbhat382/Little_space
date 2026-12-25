@@ -52,11 +52,21 @@ export interface ChatMessage {
   createdAt: number;
   editedAt?: number;
   viewedOnceAt?: number;
+  expiresAt?: number;
+  starred?: boolean;
   status: MessageStatus;
   replyTo?: ReplyRef;
   media?: MediaAttachment;
   callMeta?: CallLogMeta;
   reactions?: Partial<Record<Role, string>>;
+}
+
+export interface RomanticMeta {
+  togetherSince?: string;
+  milestoneTitle?: string;
+  milestoneDate?: string;
+  pinnedNote?: string;
+  updatedAt: number;
 }
 
 export interface SecretData {
@@ -65,11 +75,17 @@ export interface SecretData {
   nickname: string;
 }
 
+export type PushDisguisePreset = "default" | "journal" | "notes" | "backup" | "custom";
+
 export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
   chatTheme?: string;
   chatWallpaper?: "as-doodle" | "none";
+  disappearAfterSec?: number;
+  pushDisguisePreset?: PushDisguisePreset;
+  pushCustomTitle?: string;
+  pushCustomBody?: string;
 }
 
 export interface DecoyNote {

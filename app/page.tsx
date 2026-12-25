@@ -15,6 +15,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  CalendarHeart,
   ChevronRight,
   Copy,
   Download,
@@ -29,6 +30,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Timer,
   Trash2,
   Video,
   Wifi,
@@ -70,9 +72,11 @@ import {
   loadMessages,
   loadNotifiedIds,
   loadPartnerName,
+  loadRomanticMeta,
   loadRoomPrefs,
   loadThemeDark,
   removeEncryptedMediaLocal,
+  resolvePushCover,
   saveDecoyNotes,
   saveDisguiseConfig,
   saveGestureVaultPayload,
@@ -80,6 +84,8 @@ import {
   saveNotifiedIds,
   savePartnerName,
   saveProfile,
+  savePushCoverLocal,
+  saveRomanticMeta,
   saveRoomPrefs,
   saveThemeDark,
   scheduleSaveMessages,
@@ -105,7 +111,9 @@ import {
   sendDeleteEvent,
   sendEditEvent,
   sendEncryptedMessage,
+  sendHeartPulse,
   sendReaction,
+  sendRomanticMeta,
   sendViewOnceOpenedEvent,
   setRoomSealOnServer,
   subscribeMailboxPush,
@@ -123,7 +131,9 @@ import type {
   DisguiseConfig,
   LocalProfile,
   MediaAttachment,
+  PushDisguisePreset,
   ReplyRef,
+  RomanticMeta,
   RoomPrefs,
   SecretData,
   Vault,
@@ -144,6 +154,35 @@ interface ActiveCallState {
   mode: "outgoing" | "incoming";
   callType: "audio" | "video";
   initialOffer?: RTCSessionDescriptionInit;
+}
+
+function parseLocalDate(dateStr?: string): Date | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt;
+}
+
+function getDaysTogether(sinceStr?: string): number | null {
+  const start = parseLocalDate(sinceStr);
+  if (!start) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((today.getTime() - start.getTime()) / 86_400_000) + 1;
+  return diff >= 1 ? diff : null;
+}
+
+function formatMilestoneCountdown(dateStr?: string): string | null {
+  const target = parseLocalDate(dateStr);
+  if (!target) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((target.getTime() - today.getTime()) / 86_400_000);
+  if (diff === 0) return "Today ✨";
+  if (diff === 1) return "Tomorrow";
+  if (diff > 1) return `in ${diff} days`;
+  return `${Math.abs(diff)} days ago`;
 }
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
@@ -199,6 +238,8 @@ export default function Home() {
     caption: string;
   } | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [viewportOffsetTop, setViewportOffsetTop] = useState<number>(0);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const [online, setOnline] = useState(false);
   const [partnerOnline, setPartnerOnline] = useState(false);
@@ -240,6 +281,14 @@ export default function Home() {
     chatTheme: "warm-paper",
     chatWallpaper: "as-doodle",
   });
+  const [romanticMeta, setRomanticMeta] = useState<RomanticMeta>({ updatedAt: 0 });
+  const [editingDates, setEditingDates] = useState(false);
+  const [dateSinceDraft, setDateSinceDraft] = useState("");
+  const [milestoneTitleDraft, setMilestoneTitleDraft] = useState("");
+  const [milestoneDateDraft, setMilestoneDateDraft] = useState("");
+  const [pinnedNoteDraft, setPinnedNoteDraft] = useState("");
+  const [floatingHearts, setFloatingHearts] = useState<Array<{ id: number; left: number }>>([]);
+  const [warmBanner, setWarmBanner] = useState("");
   const [notifPermission, setNotifPermission] = useState<
     NotificationPermission | "unsupported"
   >("default");
@@ -282,6 +331,9 @@ export default function Home() {
   const holdTriggeredRef = useRef(false);
   const mediaUrlCacheRef = useRef<Map<string, string>>(new Map());
   const pendingUploadFilesRef = useRef<Map<string, File>>(new Map());
+  const activeSendStartedAtRef = useRef<Map<string, number>>(new Map());
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+  const backoffAttemptRef = useRef(0);
   const realtimeChannelRef = useRef<RealtimeChannel | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef(0);
@@ -290,6 +342,8 @@ export default function Home() {
   const lastCallSignalAtRef = useRef(Date.now() - 10000);
   const seenCallOffersRef = useRef<Set<string>>(new Set());
   const wrongPinCountRef = useRef(0);
+  const lastHeartPulseSeenRef = useRef(0);
+  const warmBannerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     secretRef.current = secret;
@@ -318,6 +372,30 @@ export default function Home() {
       setNotice("");
       noticeTimerRef.current = null;
     }, durationMs);
+  }, []);
+
+  const triggerHeartShower = useCallback((bannerText?: string) => {
+    const base = Date.now();
+    const burst = [0, 1, 2, 3].map((i) => ({
+      id: base + i,
+      left: 52 + ((i * 11) % 34),
+    }));
+    setFloatingHearts((prev) => [...prev.slice(-8), ...burst]);
+    window.setTimeout(() => {
+      const ids = new Set(burst.map((b) => b.id));
+      setFloatingHearts((prev) => prev.filter((item) => !ids.has(item.id)));
+    }, 1900);
+
+    if (bannerText) {
+      setWarmBanner(bannerText);
+      if (warmBannerTimerRef.current) {
+        window.clearTimeout(warmBannerTimerRef.current);
+      }
+      warmBannerTimerRef.current = window.setTimeout(() => {
+        setWarmBanner("");
+        warmBannerTimerRef.current = null;
+      }, 4200);
+    }
   }, []);
 
   const cacheMediaUrl = useCallback((mediaId: string, url: string) => {
@@ -366,6 +444,7 @@ export default function Home() {
       behavior: smooth ? "smooth" : "auto",
     });
     isAtBottomRef.current = true;
+    setShowScrollBottom(false);
     setUnreadCount(0);
   }, []);
 
@@ -430,7 +509,10 @@ export default function Home() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const syncHeight = () => setViewportHeight(Math.round(vv.height));
+    const syncHeight = () => {
+      setViewportHeight(Math.round(vv.height));
+      setViewportOffsetTop(Math.max(0, Math.round(vv.offsetTop)));
+    };
     syncHeight();
     vv.addEventListener("resize", syncHeight);
     vv.addEventListener("scroll", syncHeight);
@@ -462,9 +544,10 @@ export default function Home() {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     if (Notification.permission !== "granted") return;
 
-    const title = "Little Space";
+    const cover = resolvePushCover(prefsRef.current);
+    const title = cover.title;
     const options: NotificationOptions = {
-      body: "You have a new note waiting.",
+      body: cover.body,
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
       tag: "little-space-new-note",
@@ -531,39 +614,85 @@ export default function Home() {
     if (!activeSecret || !activeProfile) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 
-    const failed = messagesRef.current.filter(
+    const now = Date.now();
+    const candidates = messagesRef.current.filter(
       (m) =>
         m.sender === activeProfile.role &&
-        m.status === "failed" &&
-        !retryingIdsRef.current.has(m.id)
+        !retryingIdsRef.current.has(m.id) &&
+        (m.status === "failed" ||
+          (m.status === "sending" &&
+            (!activeSendStartedAtRef.current.has(m.id) ||
+              now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000)))
     );
 
-    for (const msg of failed) {
+    for (const msg of candidates) {
       if (!secretRef.current || !profileRef.current) return;
       retryingIdsRef.current.add(msg.id);
-      await commitMessages((prev) =>
-        prev.map((m) => (m.id === msg.id ? { ...m, status: "sending" } : m))
-      );
+      if (msg.status !== "sending") {
+        void commitMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? { ...m, status: "sending" } : m))
+        );
+      }
 
       try {
-        await sendEncryptedMessage(activeSecret.code, msg, activeProfile.nickname);
-        await commitMessages((prev) =>
+        let targetToSend = msg;
+        if (msg.msgType === "image" && msg.media && !msg.media.iv) {
+          const pendingFile = pendingUploadFilesRef.current.get(msg.id);
+          if (!pendingFile) {
+            throw new Error("Photo file unavailable");
+          }
+          const compressed = await compressImageForEncryption(pendingFile);
+          const attachment = await uploadEncryptedImage(
+            activeSecret.code,
+            compressed.bytes,
+            compressed.mime,
+            compressed.width,
+            compressed.height,
+            Boolean(msg.media.viewOnce),
+            msg.media.mediaId
+          );
+          targetToSend = { ...msg, media: attachment };
+          pendingUploadFilesRef.current.delete(msg.id);
+        }
+
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          targetToSend,
+          activeProfile.nickname
+        );
+        void broadcastEncryptedRow(row);
+        await sendEncryptedMessage(
+          activeSecret.code,
+          targetToSend,
+          activeProfile.nickname,
+          row
+        );
+        activeSendStartedAtRef.current.delete(msg.id);
+        void commitMessages((prev) =>
           prev.map((m) =>
             m.id === msg.id
-              ? { ...m, status: m.status === "sent" || m.status === "sending" ? "sent" : m.status }
+              ? {
+                  ...m,
+                  media: targetToSend.media,
+                  status:
+                    m.status === "sent" || m.status === "sending"
+                      ? "sent"
+                      : m.status,
+                }
               : m
           )
         );
         void broadcastEvent("sync", { ts: Date.now() });
       } catch {
-        await commitMessages((prev) =>
+        activeSendStartedAtRef.current.delete(msg.id);
+        void commitMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, status: "failed" } : m))
         );
       } finally {
         retryingIdsRef.current.delete(msg.id);
       }
     }
-  }, [broadcastEvent, commitMessages]);
+  }, [broadcastEncryptedRow, broadcastEvent, commitMessages]);
 
   const refreshMessages = useCallback(async (manual = false) => {
     const activeSecret = secretRef.current;
@@ -614,6 +743,8 @@ export default function Home() {
         edits,
         deletes,
         viewOnces,
+        heartPulses,
+        romanticMeta: serverRomanticMeta,
         ackedControlIds,
         partnerName: discoveredName,
       } = await fetchRoomMessages(
@@ -655,9 +786,24 @@ export default function Home() {
         document.hasFocus();
 
       let changed = false;
+      const now = Date.now();
+
+      for (const [id, existing] of currentMap.entries()) {
+        if (existing.expiresAt && existing.expiresAt <= now) {
+          currentMap.delete(id);
+          changed = true;
+          if (existing.media?.mediaId) {
+            mediaUrlCacheRef.current.delete(existing.media.mediaId);
+            void removeEncryptedMediaLocal(existing.media.mediaId).catch(
+              () => undefined
+            );
+          }
+        }
+      }
 
       for (const srv of serverMsgs) {
         if (deletedTargetSet.has(srv.id)) continue;
+        if (srv.expiresAt && srv.expiresAt <= now) continue;
         const local = currentMap.get(srv.id);
         if (!local) {
           changed = true;
@@ -768,6 +914,23 @@ export default function Home() {
             () => undefined
           );
         }
+      }
+
+      if (
+        serverRomanticMeta &&
+        serverRomanticMeta.updatedAt > (romanticMeta.updatedAt || 0)
+      ) {
+        setRomanticMeta(serverRomanticMeta);
+        saveRomanticMeta(activeProfile.roomFingerprint, serverRomanticMeta);
+      }
+
+      const incomingPulse = heartPulses
+        .filter((p) => p.sender !== activeProfile.role)
+        .sort((a, b) => b.sentAt - a.sentAt)[0];
+      if (incomingPulse && incomingPulse.sentAt > lastHeartPulseSeenRef.current) {
+        lastHeartPulseSeenRef.current = incomingPulse.sentAt;
+        const label = discoveredName || partnerName || "Your person";
+        triggerHeartShower(`${label} is thinking of you ✨`);
       }
 
       if (changed || toMarkRead.length > 0 || toMarkDelivered.length > 0) {
@@ -885,11 +1048,17 @@ export default function Home() {
     let cancelled = false;
     let pollTimer: number | null = null;
     let callTimer: number | null = null;
+    let reconnectTimer: number | null = null;
 
     const sb = getSupabaseBrowser();
-    if (sb) {
+    const connectRealtime = () => {
+      if (!sb || cancelled) return;
       void roomRealtimeChannel(secret.code).then((channelName) => {
         if (cancelled) return;
+        if (realtimeChannelRef.current) {
+          void sb.removeChannel(realtimeChannelRef.current);
+          realtimeChannelRef.current = null;
+        }
         const ch = sb.channel(channelName, {
           config: { presence: { key: profile.role } },
         });
@@ -925,6 +1094,7 @@ export default function Home() {
             }
 
             const incoming = decrypted.message;
+            if (incoming.expiresAt && incoming.expiresAt <= Date.now()) return;
             const already = messagesRef.current.some((m) => m.id === incoming.id);
             if (already) return;
 
@@ -1132,6 +1302,38 @@ export default function Home() {
           void refreshMessages();
         });
 
+        ch.on("broadcast", { event: "heart-pulse" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const payload = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as { sentAt?: number };
+            const sentAt = Number(payload.sentAt) || Date.now();
+            if (sentAt <= lastHeartPulseSeenRef.current) return;
+            lastHeartPulseSeenRef.current = sentAt;
+            triggerHeartShower(`${partnerName || "Your person"} is thinking of you ✨`);
+          } catch {
+            // Ignore malformed pulse
+          }
+        });
+
+        ch.on("broadcast", { event: "couple-meta" }, async (msg) => {
+          if (msg.payload?.sender === profile.role || !msg.payload?.cipher) return;
+          try {
+            const nextMeta = JSON.parse(
+              await decryptMessage(secret.code, String(msg.payload.cipher))
+            ) as RomanticMeta;
+            if (!nextMeta || typeof nextMeta.updatedAt !== "number") return;
+            setRomanticMeta((prev) => {
+              if (nextMeta.updatedAt <= (prev.updatedAt || 0)) return prev;
+              saveRomanticMeta(profile.roomFingerprint, nextMeta);
+              return nextMeta;
+            });
+          } catch {
+            // Ignore malformed couple meta
+          }
+        });
+
         ch.on("broadcast", { event: "status" }, () => {
           void refreshMessages();
         });
@@ -1176,12 +1378,33 @@ export default function Home() {
         });
 
         ch.subscribe(async (status) => {
+          if (cancelled) return;
           if (status === "SUBSCRIBED") {
             void ch.track({ role: profile.role, at: Date.now() });
             void refreshMessages();
+          } else if (
+            status === "CHANNEL_ERROR" ||
+            status === "TIMED_OUT" ||
+            status === "CLOSED"
+          ) {
+            if (realtimeChannelRef.current === ch) {
+              realtimeChannelRef.current = null;
+            }
+            void sb.removeChannel(ch);
+            if (reconnectTimer === null && !cancelled) {
+              reconnectTimer = window.setTimeout(() => {
+                reconnectTimer = null;
+                connectRealtime();
+                void refreshMessages();
+              }, 2500);
+            }
           }
         });
       });
+    };
+
+    if (sb) {
+      connectRealtime();
     }
 
     const scheduleMessagePoll = () => {
@@ -1273,6 +1496,7 @@ export default function Home() {
       cancelled = true;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       if (callTimer !== null) window.clearTimeout(callTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.removeEventListener("online", triggerImmediateSync);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("focus", onFocus);
@@ -1285,6 +1509,67 @@ export default function Home() {
       setPartnerTyping(false);
     };
   }, [handleIncomingCallSignals, profile, refreshMessages, secret]);
+
+  // Automatic exponential backoff retry while open whenever messages are failed or stale in sending
+  useEffect(() => {
+    if (!secret || !profile) {
+      backoffAttemptRef.current = 0;
+      return;
+    }
+    const now = Date.now();
+    const hasPendingRetry = messages.some(
+      (m) =>
+        m.sender === profile.role &&
+        (m.status === "failed" ||
+          (m.status === "sending" &&
+            (!activeSendStartedAtRef.current.has(m.id) ||
+              now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000)))
+    );
+
+    if (!hasPendingRetry) {
+      backoffAttemptRef.current = 0;
+      return;
+    }
+
+    const delays = [5000, 15000, 30000, 60000];
+    const delayMs = delays[Math.min(backoffAttemptRef.current, delays.length - 1)];
+    const timer = window.setTimeout(() => {
+      backoffAttemptRef.current += 1;
+      void retryFailedMessages();
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [messages, online, profile, retryFailedMessages, secret]);
+
+  // Periodic local expiry cleanup for disappearing messages
+  useEffect(() => {
+    if (!secret || !profile) return;
+    const sweepExpired = () => {
+      const now = Date.now();
+      const hasExpired = messagesRef.current.some(
+        (m) => typeof m.expiresAt === "number" && m.expiresAt <= now
+      );
+      if (!hasExpired) return;
+      void commitMessages((prev) => {
+        const ts = Date.now();
+        return prev.filter((m) => {
+          if (typeof m.expiresAt === "number" && m.expiresAt <= ts) {
+            if (m.media?.mediaId) {
+              mediaUrlCacheRef.current.delete(m.media.mediaId);
+              void removeEncryptedMediaLocal(m.media.mediaId).catch(
+                () => undefined
+              );
+            }
+            return false;
+          }
+          return true;
+        });
+      }, "immediate");
+    };
+
+    const timer = window.setInterval(sweepExpired, 30_000);
+    return () => window.clearInterval(timer);
+  }, [commitMessages, profile, secret]);
 
   const lockSpace = useCallback(async () => {
     if (profileRef.current) {
@@ -1300,6 +1585,7 @@ export default function Home() {
     notifiedIdsRef.current = new Set();
     retryingIdsRef.current = new Set();
     pendingUploadFilesRef.current.clear();
+    activeSendStartedAtRef.current.clear();
     setSecret(null);
     setProfile(null);
     setMessages([]);
@@ -1398,8 +1684,17 @@ export default function Home() {
     secretRef.current = data;
     profileRef.current = nextProfile;
     messagesRef.current = history;
+    const loadedPrefs = loadRoomPrefs(fp);
+    const loadedRomantic = loadRomanticMeta(fp);
+    const cover = resolvePushCover(loadedPrefs);
+    void savePushCoverLocal(cover.title, cover.body);
     setPartnerName(loadPartnerName(fp));
-    setPrefs(loadRoomPrefs(fp));
+    setPrefs(loadedPrefs);
+    setRomanticMeta(loadedRomantic);
+    setDateSinceDraft(loadedRomantic.togetherSince || "");
+    setMilestoneTitleDraft(loadedRomantic.milestoneTitle || "");
+    setMilestoneDateDraft(loadedRomantic.milestoneDate || "");
+    setPinnedNoteDraft(loadedRomantic.pinnedNote || "");
     setMessages(history);
     setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
@@ -1678,56 +1973,68 @@ export default function Home() {
 
       const id = crypto.randomUUID();
       const createdAt = Date.now();
+      const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const message: ChatMessage = {
         id,
         text: text.trim(),
         sender: activeProfile.role,
         msgType: "text",
         createdAt,
+        expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
         status: "sending",
         replyTo: replyingTo || undefined,
       };
 
       setReplyingTo(null);
-      await commitMessages((prev) => [...prev, message], "immediate");
+      activeSendStartedAtRef.current.set(id, createdAt);
+      void commitMessages((prev) => [...prev, message], "immediate");
       window.requestAnimationFrame(() => scrollToBottom(true));
 
-      try {
-        const row = await buildEncryptedMessageRow(
-          activeSecret.code,
-          message,
-          activeProfile.nickname
-        );
-        // Fire Realtime WebSocket packet and durable DB write simultaneously for instant delivery
-        void broadcastEncryptedRow(row);
-        await sendEncryptedMessage(
-          activeSecret.code,
-          message,
-          activeProfile.nickname,
-          row
-        );
-        setOnline(true);
-        await commitMessages(
-          (prev) =>
-            prev.map((m) =>
-              m.id === id
-                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
-                : m
-            ),
-          "immediate"
-        );
-      } catch (err) {
-        setOnline(false);
-        await commitMessages(
-          (prev) =>
-            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
-          "immediate"
-        );
-        showTempNotice(
-          err instanceof Error ? err.message : "Not sent yet — tap retry.",
-          3500
-        );
-      }
+      const task = sendChainRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            const row = await buildEncryptedMessageRow(
+              activeSecret.code,
+              message,
+              activeProfile.nickname
+            );
+            // Fire Realtime WebSocket packet and durable DB write simultaneously
+            void broadcastEncryptedRow(row);
+            await sendEncryptedMessage(
+              activeSecret.code,
+              message,
+              activeProfile.nickname,
+              row
+            );
+            activeSendStartedAtRef.current.delete(id);
+            setOnline(true);
+            void commitMessages(
+              (prev) =>
+                prev.map((m) =>
+                  m.id === id
+                    ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                    : m
+                ),
+              "immediate"
+            );
+          } catch (err) {
+            activeSendStartedAtRef.current.delete(id);
+            setOnline(false);
+            void commitMessages(
+              (prev) =>
+                prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+              "immediate"
+            );
+            showTempNotice(
+              err instanceof Error ? err.message : "Not sent yet — tap retry.",
+              3500
+            );
+          }
+        });
+
+      sendChainRef.current = task;
+      await task;
     },
     [broadcastEncryptedRow, busy, commitMessages, replyingTo, scrollToBottom, showTempNotice]
   );
@@ -1747,12 +2054,15 @@ export default function Home() {
       }
       pendingUploadFilesRef.current.set(id, file);
 
+      const createdAt = Date.now();
+      const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
         id,
         text: caption,
         sender: activeProfile.role,
         msgType: "image",
-        createdAt: Date.now(),
+        createdAt,
+        expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
         status: "sending",
         replyTo: replyingTo || undefined,
         media: {
@@ -1854,12 +2164,15 @@ export default function Home() {
           durationSec
         );
         const id = crypto.randomUUID();
+        const createdAt = Date.now();
+        const disappearSec = prefsRef.current.disappearAfterSec || 0;
         const message: ChatMessage = {
           id,
           text: "",
           sender: activeProfile.role,
           msgType: "audio",
-          createdAt: Date.now(),
+          createdAt,
+          expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
           status: "sending",
           replyTo: replyingTo || undefined,
           media: attachment,
@@ -1944,6 +2257,68 @@ export default function Home() {
     },
     [broadcastEvent, commitMessages]
   );
+
+  const toggleStarMessage = useCallback(
+    async (message: ChatMessage) => {
+      await commitMessages(
+        (prev) =>
+          prev.map((m) =>
+            m.id === message.id ? { ...m, starred: !m.starred } : m
+          ),
+        "immediate"
+      );
+      showTempNotice(
+        message.starred ? "Removed from Saved" : "Saved to your favorites ★",
+        1800
+      );
+    },
+    [commitMessages, showTempNotice]
+  );
+
+  const sendThinkingOfYou = useCallback(async () => {
+    const activeSecret = secretRef.current;
+    const activeProfile = profileRef.current;
+    if (!activeSecret || !activeProfile) return;
+    const sentAt = Date.now();
+    triggerHeartShower();
+    showTempNotice("Sent a warm thought ♥", 2000);
+    void broadcastEvent("heart-pulse", { sentAt });
+    void sendHeartPulse(activeSecret.code, activeProfile.role, sentAt).catch(
+      () => undefined
+    );
+  }, [broadcastEvent, showTempNotice, triggerHeartShower]);
+
+  const saveSharedDates = useCallback(async () => {
+    const activeSecret = secretRef.current;
+    const activeProfile = profileRef.current;
+    if (!activeSecret || !activeProfile) return;
+
+    const nextMeta: RomanticMeta = {
+      togetherSince: dateSinceDraft.trim(),
+      milestoneTitle: milestoneTitleDraft.trim().slice(0, 48),
+      milestoneDate: milestoneDateDraft.trim(),
+      pinnedNote: pinnedNoteDraft.trim().slice(0, 140),
+      updatedAt: Date.now(),
+    };
+    setRomanticMeta(nextMeta);
+    saveRomanticMeta(activeProfile.roomFingerprint, nextMeta);
+    setEditingDates(false);
+
+    void broadcastEvent("couple-meta", nextMeta as unknown as Record<string, unknown>);
+    try {
+      await sendRomanticMeta(activeSecret.code, activeProfile.role, nextMeta);
+      showTempNotice("Updated & shared ♥", 2000);
+    } catch {
+      showTempNotice("Saved locally; will sync when online.", 2500);
+    }
+  }, [
+    broadcastEvent,
+    dateSinceDraft,
+    milestoneDateDraft,
+    milestoneTitleDraft,
+    pinnedNoteDraft,
+    showTempNotice,
+  ]);
 
   const unsendMessage = useCallback(
     async (message: ChatMessage) => {
@@ -2454,6 +2829,20 @@ export default function Home() {
     saveRoomPrefs(profile.roomFingerprint, nextPrefs);
   }
 
+  function selectDisappearTimer(seconds: number) {
+    if (!profile) return;
+    const nextPrefs = { ...prefs, disappearAfterSec: seconds };
+    setPrefs(nextPrefs);
+    saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+  }
+
+  function updatePushDisguise(partial: Partial<RoomPrefs>) {
+    if (!profile) return;
+    const nextPrefs = { ...prefs, ...partial };
+    setPrefs(nextPrefs);
+    saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+  }
+
   function updateDisguise(partial: Partial<DisguiseConfig>) {
     const next = { ...disguiseConfig, ...partial };
     setDisguiseConfig(next);
@@ -2655,6 +3044,11 @@ export default function Home() {
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distanceFromBottom < 48;
     isAtBottomRef.current = atBottom;
+    if (distanceFromBottom > 180) {
+      setShowScrollBottom(true);
+    } else if (distanceFromBottom < 80) {
+      setShowScrollBottom(false);
+    }
     if (atBottom && unreadCount > 0) {
       setUnreadCount(0);
     }
@@ -2697,12 +3091,20 @@ export default function Home() {
 
   const partnerDisplay = partnerName || "Our little space";
   const isFixedViewport = screen === "chat" || screen === "fake-ai";
+  const daysTogether = useMemo(
+    () => getDaysTogether(romanticMeta.togetherSince),
+    [romanticMeta.togetherSince]
+  );
+  const milestoneCountdown = useMemo(
+    () => formatMilestoneCountdown(romanticMeta.milestoneDate),
+    [romanticMeta.milestoneDate]
+  );
 
   return (
     <main
       style={
         isFixedViewport && viewportHeight
-          ? { height: `${viewportHeight}px` }
+          ? { height: `${viewportHeight}px`, top: `${viewportOffsetTop}px` }
           : undefined
       }
       className={`${
@@ -2916,7 +3318,9 @@ export default function Home() {
                 what matters.
               </p>
             </div>
-            <div className={`rounded-[26px] border p-5 shadow-sm ${panel}`}>
+            <div
+              className={`rounded-[28px] border p-5 shadow-sm transition ${panel}`}
+            >
               <div className="mb-4 flex items-center justify-between">
                 <span
                   className={`text-[11px] font-semibold uppercase tracking-[.17em] ${muted}`}
@@ -3176,7 +3580,7 @@ export default function Home() {
         {screen === "chat" && secret && profile && (
           <section className="flex min-h-0 flex-1 flex-col">
             <div
-              className={`mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2 ${panel}`}
+              className={`mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2 shadow-sm backdrop-blur-md transition ${panel}`}
             >
               <button
                 type="button"
@@ -3190,7 +3594,9 @@ export default function Home() {
                 }`}
               >
                 <div
-                  className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
+                  className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm ring-2 ${
+                    dark ? "ring-white/10" : "ring-white/80"
+                  } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
                 >
                   <Heart size={18} />
                   {partnerOnline && (
@@ -3209,6 +3615,7 @@ export default function Home() {
                         {unreadCount}
                       </span>
                     )}
+                    <ChevronRight size={13} className={`shrink-0 opacity-50 ${muted}`} />
                   </div>
                   <p
                     className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${muted}`}
@@ -3226,10 +3633,12 @@ export default function Home() {
                       {partnerTyping
                         ? "typing…"
                         : partnerOnline
-                        ? "online · tap for info"
+                        ? `online${daysTogether ? ` · Day ${daysTogether}` : " · tap for info"}`
                         : online
                         ? syncing
                           ? "syncing…"
+                          : daysTogether
+                          ? `Day ${daysTogether} together`
                           : "encrypted · tap for info"
                         : "offline · tap for info"}
                     </span>
@@ -3238,6 +3647,17 @@ export default function Home() {
               </button>
 
               <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => void sendThinkingOfYou()}
+                  className={`rounded-full p-2 text-rose-500 transition active:scale-90 ${
+                    dark ? "hover:bg-[#373832]" : "hover:bg-[#f0ebe2]"
+                  }`}
+                  aria-label="Send thinking of you"
+                  title="Thinking of you ♥"
+                >
+                  <Heart size={16} className="fill-rose-500/20" />
+                </button>
                 <button
                   type="button"
                   onClick={() => startCall("audio")}
@@ -3263,8 +3683,55 @@ export default function Home() {
               </div>
             </div>
 
+            {(romanticMeta.pinnedNote || warmBanner) && (
+              <div className="mb-1.5 flex shrink-0 flex-col gap-1">
+                {warmBanner && (
+                  <div
+                    role="status"
+                    className={`flex items-center justify-center gap-1.5 rounded-full border px-3 py-1 text-center text-[11px] font-medium shadow-sm backdrop-blur-md ${
+                      dark
+                        ? "border-rose-400/30 bg-rose-950/60 text-rose-200"
+                        : "border-rose-200 bg-rose-50/90 text-rose-700"
+                    }`}
+                  >
+                    <Heart size={12} className="fill-rose-500 text-rose-500" />
+                    <span>{warmBanner}</span>
+                  </div>
+                )}
+                {romanticMeta.pinnedNote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsTab("info");
+                      setScreen("settings");
+                    }}
+                    className={`flex items-center justify-center gap-1.5 truncate rounded-xl border px-3 py-1 text-[11px] italic backdrop-blur-sm ${panel}`}
+                  >
+                    <Sparkles size={11} className="shrink-0 opacity-70" />
+                    <span className="truncate">{romanticMeta.pinnedNote}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="relative min-h-0 flex-1 overflow-hidden">
               {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
+              {floatingHearts.length > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+                >
+                  {floatingHearts.map((h) => (
+                    <span
+                      key={h.id}
+                      style={{ left: `${h.left}%` }}
+                      className="ls-float-heart absolute bottom-6 text-rose-500"
+                    >
+                      <Heart size={18} className="fill-rose-500" />
+                    </span>
+                  ))}
+                </div>
+              )}
               <div
                 ref={chatScrollRef}
                 onScroll={handleChatScroll}
@@ -3335,9 +3802,11 @@ export default function Home() {
                     onOpenViewOnce={openViewOncePhoto}
                     onSaveImage={handleSaveBubbleImage}
                     onReply={handleStartReply}
+                    onJumpToMessage={jumpToMessage}
                     onEdit={handleStartEdit}
                     onRetry={retryMessage}
                     onReact={toggleReaction}
+                    onToggleStar={toggleStarMessage}
                     onUnsend={unsendMessage}
                     onToggleMenu={setOpenMenuMessageId}
                   />
@@ -3374,17 +3843,27 @@ export default function Home() {
               </div>
             </div>
 
-            {unreadCount > 0 && (
+            {(unreadCount > 0 || showScrollBottom) && (
               <div className="my-1.5 flex shrink-0 justify-center">
                 <button
                   type="button"
                   onClick={() => scrollToBottom(true)}
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-white shadow-sm ${chatTheme.accentBg}`}
+                  aria-label={unreadCount > 0 ? "Jump to new messages" : "Scroll to latest"}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-sm transition active:scale-95 ${
+                    unreadCount > 0
+                      ? `text-white ${chatTheme.accentBg}`
+                      : dark
+                      ? "border border-[#41413c] bg-[#2b2c29]/90 text-[#eee9df] backdrop-blur-md"
+                      : "border border-[#e5ddd0] bg-white/90 text-[#292821] backdrop-blur-md"
+                  }`}
                 >
                   <ArrowDown size={13} />
                   <span>
-                    {unreadCount} new{" "}
-                    {unreadCount === 1 ? "message" : "messages"}
+                    {unreadCount > 0
+                      ? `${unreadCount} new ${
+                          unreadCount === 1 ? "message" : "messages"
+                        }`
+                      : "Latest"}
                   </span>
                 </button>
               </div>
@@ -3403,6 +3882,7 @@ export default function Home() {
               accentClass={chatTheme.accentBg}
               myRole={profile.role}
               partnerDisplay={partnerDisplay}
+              draftStorageRoom={profile.roomFingerprint}
               replyingTo={replyingTo}
               editingMessage={editingMessage}
               uploadingMedia={uploadingMedia}
@@ -3547,6 +4027,134 @@ export default function Home() {
                 {notice && (
                   <p className={`text-center text-xs ${muted}`}>{notice}</p>
                 )}
+
+                <div className={`rounded-2xl border p-4 ${panel}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-1.5 text-sm font-semibold">
+                        <CalendarHeart size={15} className="text-rose-500" /> Us
+                        &amp; Milestones
+                      </p>
+                      {!editingDates && (
+                        <div className="mt-2 space-y-1.5 text-xs">
+                          {daysTogether ? (
+                            <p className="font-medium">
+                              Day {daysTogether} together ♥
+                            </p>
+                          ) : (
+                            <p className={muted}>
+                              Set your special start date or next countdown.
+                            </p>
+                          )}
+                          {romanticMeta.milestoneTitle && milestoneCountdown && (
+                            <p className={muted}>
+                              {romanticMeta.milestoneTitle}:{" "}
+                              <span className="font-medium text-current">
+                                {milestoneCountdown}
+                              </span>
+                            </p>
+                          )}
+                          {romanticMeta.pinnedNote && (
+                            <p
+                              className={`mt-1.5 rounded-xl px-3 py-2 italic ${
+                                dark ? "bg-[#20211f]" : "bg-[#f5f2ec]"
+                              }`}
+                            >
+                              &ldquo;{romanticMeta.pinnedNote}&rdquo;
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!editingDates) {
+                          setDateSinceDraft(romanticMeta.togetherSince || "");
+                          setMilestoneTitleDraft(
+                            romanticMeta.milestoneTitle || ""
+                          );
+                          setMilestoneDateDraft(romanticMeta.milestoneDate || "");
+                          setPinnedNoteDraft(romanticMeta.pinnedNote || "");
+                        }
+                        setEditingDates((v) => !v);
+                      }}
+                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium ${
+                        dark
+                          ? "border border-[#4a4b44] bg-[#353631]"
+                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
+                      }`}
+                    >
+                      {editingDates ? "Cancel" : "Edit"}
+                    </button>
+                  </div>
+
+                  {editingDates && (
+                    <div className="mt-3 space-y-2.5">
+                      <div>
+                        <label className={`mb-1 block text-[11px] ${muted}`}>
+                          Together since
+                        </label>
+                        <input
+                          type="date"
+                          value={dateSinceDraft}
+                          onChange={(e) => setDateSinceDraft(e.target.value)}
+                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className={`mb-1 block text-[11px] ${muted}`}>
+                            Next special event
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={48}
+                            value={milestoneTitleDraft}
+                            onChange={(e) =>
+                              setMilestoneTitleDraft(e.target.value)
+                            }
+                            placeholder="e.g. Anniversary, Date night"
+                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                          />
+                        </div>
+                        <div>
+                          <label className={`mb-1 block text-[11px] ${muted}`}>
+                            Event date
+                          </label>
+                          <input
+                            type="date"
+                            value={milestoneDateDraft}
+                            onChange={(e) =>
+                              setMilestoneDateDraft(e.target.value)
+                            }
+                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className={`mb-1 block text-[11px] ${muted}`}>
+                          Pinned little note (shown quietly in chat)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={pinnedNoteDraft}
+                          onChange={(e) => setPinnedNoteDraft(e.target.value)}
+                          placeholder="e.g. Counting down till Sunday ♥"
+                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void saveSharedDates()}
+                        className={`rounded-xl px-4 py-2 text-xs font-medium text-white ${chatTheme.accentBg}`}
+                      >
+                        Save &amp; share
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <div className={`rounded-2xl border p-4 ${panel}`}>
                   <div className="flex items-center justify-between">
@@ -3742,7 +4350,7 @@ export default function Home() {
                       {chatTheme.name}
                     </span>
                   </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     {CHAT_THEMES.map((t) => {
                       const selected = chatTheme.id === t.id;
                       return (
@@ -3751,7 +4359,7 @@ export default function Home() {
                           type="button"
                           onClick={() => selectChatTheme(t.id)}
                           aria-pressed={selected}
-                          className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+                          className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs shadow-sm transition active:scale-[0.98] ${
                             selected
                               ? dark
                                 ? "border-[#eee9df] bg-[#353631] font-semibold"
@@ -3762,7 +4370,7 @@ export default function Home() {
                           }`}
                         >
                           <span
-                            className="h-5 w-5 shrink-0 rounded-full border border-black/15"
+                            className="h-5 w-5 shrink-0 rounded-full border border-black/15 shadow-inner"
                             style={{ backgroundColor: t.swatch }}
                           />
                           <span className="truncate">{t.name}</span>
@@ -3838,6 +4446,119 @@ export default function Home() {
                         Screen) on iOS 16.4+.
                       </p>
                     )}
+                  </div>
+
+                  <div className="mt-4 border-t border-current/10 pt-3">
+                    <p className="text-xs font-semibold">
+                      Lock-screen notification cover
+                    </p>
+                    <p className={`mt-0.5 text-[11px] ${muted}`}>
+                      Choose neutral wording shown on your lock screen (even for
+                      background push). Preview:{" "}
+                      <span className="font-medium">
+                        {resolvePushCover(prefs).title} —{" "}
+                        {resolvePushCover(prefs).body}
+                      </span>
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: "default", label: "Default" },
+                          { id: "journal", label: "Journal" },
+                          { id: "notes", label: "Study Notes" },
+                          { id: "backup", label: "Backup" },
+                          { id: "custom", label: "Custom" },
+                        ] as Array<{ id: PushDisguisePreset; label: string }>
+                      ).map((opt) => {
+                        const active =
+                          (prefs.pushDisguisePreset || "default") === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              updatePushDisguise({ pushDisguisePreset: opt.id })
+                            }
+                            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition ${
+                              active
+                                ? `text-white ${chatTheme.accentBg}`
+                                : dark
+                                ? "border border-[#4a4b44] bg-[#353631]"
+                                : "border border-[#d8cfc0] bg-[#f5f2ec]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {prefs.pushDisguisePreset === "custom" && (
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          maxLength={48}
+                          value={prefs.pushCustomTitle || ""}
+                          onChange={(e) =>
+                            updatePushDisguise({
+                              pushCustomTitle: e.target.value,
+                            })
+                          }
+                          placeholder="Cover title (e.g. Reading List)"
+                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                        />
+                        <input
+                          type="text"
+                          maxLength={96}
+                          value={prefs.pushCustomBody || ""}
+                          onChange={(e) =>
+                            updatePushDisguise({
+                              pushCustomBody: e.target.value,
+                            })
+                          }
+                          placeholder="Cover text (e.g. Bookmark synced)"
+                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className={`rounded-2xl border p-4 ${panel}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="flex items-center gap-1.5 text-sm font-semibold">
+                        <Timer size={14} /> Disappearing messages
+                      </p>
+                      <p className={`mt-1 text-xs ${muted}`}>
+                        New messages you send auto-delete locally on both devices
+                        after this time.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { sec: 0, label: "Off" },
+                        { sec: 86400, label: "24h" },
+                        { sec: 604800, label: "7d" },
+                      ].map((opt) => {
+                        const active = (prefs.disappearAfterSec || 0) === opt.sec;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => selectDisappearTimer(opt.sec)}
+                            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                              active
+                                ? `text-white ${chatTheme.accentBg}`
+                                : dark
+                                ? "border border-[#4a4b44] bg-[#353631]"
+                                : "border border-[#d8cfc0] bg-[#f5f2ec]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 

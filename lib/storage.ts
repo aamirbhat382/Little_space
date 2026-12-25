@@ -11,6 +11,7 @@ import type {
   GestureVault,
   LocalProfile,
   MessageStatus,
+  RomanticMeta,
   RoomPrefs,
   Vault,
 } from "./types";
@@ -334,6 +335,12 @@ export async function loadMessages(
           Number.isFinite(item.viewedOnceAt)
             ? item.viewedOnceAt
             : undefined,
+        expiresAt:
+          typeof (item as Partial<ChatMessage>).expiresAt === "number" &&
+          Number.isFinite((item as Partial<ChatMessage>).expiresAt)
+            ? (item as Partial<ChatMessage>).expiresAt
+            : undefined,
+        starred: Boolean((item as Partial<ChatMessage>).starred),
         status: normalizeStatus(item.status),
         replyTo: item.replyTo,
         media: item.media,
@@ -341,7 +348,10 @@ export async function loadMessages(
         reactions: item.reactions,
       });
     }
-    return normalized.sort((a, b) => a.createdAt - b.createdAt);
+    const now = Date.now();
+    return normalized
+      .filter((m) => !m.expiresAt || m.expiresAt > now)
+      .sort((a, b) => a.createdAt - b.createdAt);
   } catch {
     return [];
   }
@@ -490,6 +500,86 @@ export async function loadProfile(): Promise<LocalProfile | null> {
   }
 }
 
+export const PUSH_DISGUISE_COPY: Record<
+  "default" | "journal" | "notes" | "backup",
+  { label: string; title: string; body: string }
+> = {
+  default: {
+    label: "Default",
+    title: "Little Space",
+    body: "You have a new note waiting.",
+  },
+  journal: {
+    label: "Journal",
+    title: "Daily Journal",
+    body: "Your evening reflection prompt is ready.",
+  },
+  notes: {
+    label: "Study Notes",
+    title: "Study Notes",
+    body: "A checklist item was updated.",
+  },
+  backup: {
+    label: "Local Backup",
+    title: "Notes Sync",
+    body: "Local notebook backup completed.",
+  },
+};
+
+export function resolvePushCover(prefs: RoomPrefs): { title: string; body: string } {
+  const preset = prefs.pushDisguisePreset || "default";
+  if (preset === "custom") {
+    const title = (prefs.pushCustomTitle || "").trim().slice(0, 48);
+    const body = (prefs.pushCustomBody || "").trim().slice(0, 96);
+    if (title || body) {
+      return {
+        title: title || PUSH_DISGUISE_COPY.journal.title,
+        body: body || PUSH_DISGUISE_COPY.journal.body,
+      };
+    }
+  }
+  const key = preset === "custom" ? "journal" : preset;
+  const entry = PUSH_DISGUISE_COPY[key] || PUSH_DISGUISE_COPY.default;
+  return { title: entry.title, body: entry.body };
+}
+
+export async function savePushCoverLocal(
+  title: string,
+  body: string
+): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("keys", "readwrite");
+      tx.objectStore("keys").put({ title, body }, "ls-push-cover");
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IDB failures
+  }
+}
+
+export function loadDraft(room: string): string {
+  try {
+    return localStorage.getItem(`ls-draft-${room}`) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveDraft(room: string, text: string): void {
+  try {
+    if (text) {
+      localStorage.setItem(`ls-draft-${room}`, text.slice(0, 3000));
+    } else {
+      localStorage.removeItem(`ls-draft-${room}`);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadRoomPrefs(room: string): RoomPrefs {
   try {
     const raw = localStorage.getItem(`ls-prefs-${room}`);
@@ -499,9 +589,19 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         autoLockOnHide: true,
         chatTheme: "warm-paper",
         chatWallpaper: "as-doodle",
+        disappearAfterSec: 0,
+        pushDisguisePreset: "default",
       };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
+    const preset = parsed.pushDisguisePreset;
+    const validPreset =
+      preset === "journal" ||
+      preset === "notes" ||
+      preset === "backup" ||
+      preset === "custom"
+        ? preset
+        : "default";
     return {
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
       autoLockOnHide:
@@ -509,6 +609,17 @@ export function loadRoomPrefs(room: string): RoomPrefs {
       chatTheme:
         typeof parsed.chatTheme === "string" ? parsed.chatTheme : "warm-paper",
       chatWallpaper: parsed.chatWallpaper === "none" ? "none" : "as-doodle",
+      disappearAfterSec:
+        typeof parsed.disappearAfterSec === "number" &&
+        Number.isFinite(parsed.disappearAfterSec) &&
+        parsed.disappearAfterSec > 0
+          ? parsed.disappearAfterSec
+          : 0,
+      pushDisguisePreset: validPreset,
+      pushCustomTitle:
+        typeof parsed.pushCustomTitle === "string" ? parsed.pushCustomTitle : "",
+      pushCustomBody:
+        typeof parsed.pushCustomBody === "string" ? parsed.pushCustomBody : "",
     };
   } catch {
     return {
@@ -516,6 +627,8 @@ export function loadRoomPrefs(room: string): RoomPrefs {
       autoLockOnHide: true,
       chatTheme: "warm-paper",
       chatWallpaper: "as-doodle",
+      disappearAfterSec: 0,
+      pushDisguisePreset: "default",
     };
   }
 }
@@ -526,6 +639,8 @@ export function saveRoomPrefs(room: string, prefs: RoomPrefs): void {
   } catch {
     // Ignore
   }
+  const cover = resolvePushCover(prefs);
+  void savePushCoverLocal(cover.title, cover.body);
 }
 
 export function loadNotifiedIds(room: string): Set<string> {
@@ -568,6 +683,35 @@ export function savePartnerName(room: string, name: string): void {
   }
 }
 
+export function loadRomanticMeta(room: string): RomanticMeta {
+  try {
+    const raw = localStorage.getItem(`ls-romantic-${room}`);
+    if (!raw) return { updatedAt: 0 };
+    const parsed = JSON.parse(raw) as Partial<RomanticMeta>;
+    return {
+      togetherSince:
+        typeof parsed.togetherSince === "string" ? parsed.togetherSince : "",
+      milestoneTitle:
+        typeof parsed.milestoneTitle === "string" ? parsed.milestoneTitle : "",
+      milestoneDate:
+        typeof parsed.milestoneDate === "string" ? parsed.milestoneDate : "",
+      pinnedNote:
+        typeof parsed.pinnedNote === "string" ? parsed.pinnedNote : "",
+      updatedAt: Number(parsed.updatedAt) || 0,
+    };
+  } catch {
+    return { updatedAt: 0 };
+  }
+}
+
+export function saveRomanticMeta(room: string, meta: RomanticMeta): void {
+  try {
+    localStorage.setItem(`ls-romantic-${room}`, JSON.stringify(meta));
+  } catch {
+    // Ignore
+  }
+}
+
 export function clearRoomLocalMeta(room?: string): void {
   try {
     localStorage.removeItem("ls-profile");
@@ -577,6 +721,8 @@ export function clearRoomLocalMeta(room?: string): void {
       localStorage.removeItem(`ls-prefs-${room}`);
       localStorage.removeItem(`ls-notified-${room}`);
       localStorage.removeItem(`ls-partner-${room}`);
+      localStorage.removeItem(`ls-draft-${room}`);
+      localStorage.removeItem(`ls-romantic-${room}`);
     }
   } catch {
     // Ignore

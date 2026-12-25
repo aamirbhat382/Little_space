@@ -115,10 +115,10 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
       ref={containerRef}
       role="dialog"
       aria-label="Emoji picker"
-      className={`mb-2 rounded-2xl border p-3 shadow-lg ${
+      className={`mb-2 rounded-2xl border p-3 shadow-lg transition-all ${
         dark
-          ? "border-[#41413c] bg-[#2b2c29] text-[#eee9df]"
-          : "border-[#e5ddd0] bg-[#fffdf8] text-[#292821]"
+          ? "border-[#41413c] bg-[#2b2c29]/95 text-[#eee9df] backdrop-blur-md"
+          : "border-[#e5ddd0] bg-[#fffdf8]/95 text-[#292821] backdrop-blur-md"
       }`}
     >
       <div className="mb-2 flex items-center justify-between gap-1">
@@ -132,7 +132,7 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
                 onClick={() => setActiveTab(tab.id)}
                 title={tab.label}
                 aria-label={tab.label}
-                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                className={`flex touch-manipulation items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
                   selected
                     ? dark
                       ? "bg-[#45453e] text-white"
@@ -160,14 +160,14 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
         </button>
       </div>
 
-      <div className="grid max-h-48 grid-cols-8 gap-1 overflow-y-auto pt-1">
+      <div className="grid max-h-44 sm:max-h-48 grid-cols-8 gap-1 overflow-y-auto overscroll-contain pt-1">
         {activeCategory.emojis.map((emoji, index) => (
           <button
             key={`${activeCategory.id}-${emoji}-${index}`}
             type="button"
             onClick={() => handlePick(emoji)}
             aria-label={`Insert ${emoji}`}
-            className={`flex h-10 w-full items-center justify-center rounded-xl text-xl transition-transform active:scale-90 ${
+            className={`flex h-10 w-full touch-manipulation items-center justify-center rounded-xl text-xl transition-transform active:scale-90 ${
               dark ? "hover:bg-[#373832]" : "hover:bg-[#f3eee4]"
             }`}
           >

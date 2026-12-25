@@ -48,6 +48,33 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+async function readPushCover() {
+  try {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("little-space-local");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    if (!db.objectStoreNames.contains("keys")) {
+      db.close();
+      return null;
+    }
+    const value = await new Promise((resolve) => {
+      const tx = db.transaction("keys", "readonly");
+      const req = tx.objectStore("keys").get("ls-push-cover");
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    if (value && typeof value.title === "string" && typeof value.body === "string") {
+      return value;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
@@ -79,9 +106,18 @@ self.addEventListener("push", (event) => {
         return;
       }
 
+      const cover = await readPushCover();
+      const title = (cover && cover.title) || "Little Space";
+      const isDisguised = Boolean(cover && cover.title && cover.title !== "Little Space");
+      const body = isCall
+        ? isDisguised
+          ? cover.body || "Pending sync alert."
+          : "Incoming private call."
+        : (cover && cover.body) || "You have a new note waiting.";
+
       // Never include message plaintext or sender identity in push notifications.
-      await self.registration.showNotification("Little Space", {
-        body: isCall ? "Incoming private call." : "You have a new note waiting.",
+      await self.registration.showNotification(title, {
+        body,
         icon: "/icons/icon-192.png",
         badge: "/icons/icon-192.png",
         tag: isCall ? "little-space-call" : "little-space-new-note",
