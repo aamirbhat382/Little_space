@@ -4,6 +4,9 @@
 
 :root {
   color-scheme: light;
+  --font-sans: "DM Sans";
+  --font-display: "Fraunces";
+  --font-mono: "JetBrains Mono";
 }
 
 .dark {
