@@ -54,6 +54,10 @@ import { MessageBubble } from "@/components/MessageBubble";
 import { PermissionsCard } from "@/components/PermissionsCard";
 import { PinPad } from "@/components/PinPad";
 import {
+  WHATS_NEW_VERSION_KEY,
+  WhatsNewModal,
+} from "@/components/WhatsNewModal";
+import {
   LOVE_GESTURES,
   playGentleSound,
   playSendPop,
@@ -299,6 +303,7 @@ export default function Home() {
   const [profileLoveOpen, setProfileLoveOpen] = useState(false);
   const [uploadProgressMap, setUploadProgressMap] = useState<Record<string, number>>({});
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
   const [unreadCount, setUnreadCount] = useState(0);
@@ -588,7 +593,7 @@ export default function Home() {
       : dark
       ? "#171816"
       : "#f3efe8";
-    const statusBarHex =
+    const chromeBg =
       unlocked && screen === "chat"
         ? dark
           ? theme.headerDarkHex
@@ -596,17 +601,49 @@ export default function Home() {
         : pageBg;
 
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
-    document.documentElement.style.background = statusBarHex;
-    document.body.style.background = pageBg;
+    document.documentElement.style.backgroundColor = chromeBg;
+    document.body.style.backgroundColor = chromeBg;
 
-    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (!meta) {
-      meta = document.createElement("meta");
+    // Update all theme-color meta tags (Next.js/browsers may keep media-specific ones)
+    const metas = document.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]'
+    );
+    if (metas.length === 0) {
+      const meta = document.createElement("meta");
       meta.name = "theme-color";
+      meta.content = chromeBg;
       document.head.appendChild(meta);
+    } else {
+      metas.forEach((meta) => {
+        meta.removeAttribute("media");
+        meta.content = chromeBg;
+      });
     }
-    meta.content = statusBarHex;
+
+    let navMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="msapplication-navbutton-color"]'
+    );
+    if (!navMeta) {
+      navMeta = document.createElement("meta");
+      navMeta.name = "msapplication-navbutton-color";
+      document.head.appendChild(navMeta);
+    }
+    navMeta.content = chromeBg;
   }, [dark, secret, profile, screen, prefs.chatTheme]);
+
+  // Show one-time playful "What's New" reveal popup per device after unlocking chat
+  useEffect(() => {
+    if (!secret || !profile || screen !== "chat") return;
+    try {
+      if (localStorage.getItem(WHATS_NEW_VERSION_KEY) === "1") return;
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setWhatsNewOpen(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [secret, profile, screen]);
 
   // Keep mobile chat height locked to visualViewport so keyboard never hides header or input
   useEffect(() => {
@@ -5001,13 +5038,17 @@ export default function Home() {
   return (
     <main
       style={
-        isFixedViewport && viewportHeight
+        isFixedViewport &&
+        viewportHeight &&
+        (viewportOffsetTop > 0 ||
+          (typeof window !== "undefined" &&
+            window.innerHeight - viewportHeight > 40))
           ? { height: `${viewportHeight}px`, top: `${viewportOffsetTop}px` }
           : undefined
       }
       className={`${
         isFixedViewport
-          ? "fixed inset-x-0 top-0 flex h-[100dvh] flex-col overflow-hidden overscroll-none"
+          ? "fixed inset-0 flex flex-col overflow-hidden overscroll-none"
           : "min-h-[100dvh]"
       } ${shell} ${
         dark ? "ls-ambient-dark" : "ls-ambient-light"
@@ -5161,6 +5202,33 @@ export default function Home() {
             </div>
           </div>
         </div>
+      )}
+
+      {whatsNewOpen && (
+        <WhatsNewModal
+          dark={dark}
+          onAccept={() => {
+            try {
+              localStorage.setItem(WHATS_NEW_VERSION_KEY, "1");
+            } catch {
+              // ignore storage errors
+            }
+            setWhatsNewOpen(false);
+            triggerHaptic(18);
+            triggerHeartShower("Developer fee accepted");
+            void sendTextMessage(
+              "Deal accepted! I owe the developer: 1 kiss, 1 voice note & 1 cute picture 😌"
+            );
+          }}
+          onDismiss={() => {
+            try {
+              localStorage.setItem(WHATS_NEW_VERSION_KEY, "1");
+            } catch {
+              // ignore storage errors
+            }
+            setWhatsNewOpen(false);
+          }}
+        />
       )}
 
       <div
@@ -6094,10 +6162,10 @@ export default function Home() {
                   <div
                     style={{
                       backgroundColor: dark
-                        ? `${chatTheme.headerDarkHex}e6`
-                        : `${chatTheme.headerLightHex}e6`,
+                        ? chatTheme.headerDarkHex
+                        : chatTheme.headerLightHex,
                     }}
-                    className={`shrink-0 border-t pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-0.5 backdrop-blur-xl ${
+                    className={`shrink-0 border-t pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-0.5 ${
                       dark ? "border-white/10" : "border-black/[0.07]"
                     }`}
                   >

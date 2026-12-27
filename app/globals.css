@@ -21,10 +21,18 @@ html,
 body {
   min-height: 100%;
   margin: 0;
+  overscroll-behavior-y: none;
+  background-color: #f3efe8;
+}
+
+.dark html,
+html.dark,
+html.dark body {
+  background-color: #171816;
 }
 
 body {
-  background: #f3efe8;
+  background-color: #f3efe8;
   color: #24211b;
   font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -32,7 +40,7 @@ body {
 }
 
 .dark body {
-  background: #171816;
+  background-color: #171816;
   color: #f0ebe2;
 }
 
