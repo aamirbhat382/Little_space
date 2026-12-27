@@ -15,6 +15,10 @@ export interface ChatTheme {
   swatchSoft: string;
   lightBg: string;
   darkBg: string;
+  lightBgHex: string;
+  darkBgHex: string;
+  headerLightHex: string;
+  headerDarkHex: string;
   panelLight: string;
   panelDark: string;
   myBubbleLight: string;
@@ -37,6 +41,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#ede6da",
     lightBg: "bg-[#f3efe8]",
     darkBg: "bg-[#171816]",
+    lightBgHex: "#f3efe8",
+    darkBgHex: "#171816",
+    headerLightHex: "#fffdf9",
+    headerDarkHex: "#222320",
     panelLight: "bg-[#fffdf9]/90 border-[#e4dbce]",
     panelDark: "bg-[#222320]/90 border-[#343530]",
     myBubbleLight: "bg-gradient-to-br from-[#615a4b] to-[#4f483b] text-[#fffdf9]",
@@ -57,6 +65,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#f3dfe4",
     lightBg: "bg-[#f8eff1]",
     darkBg: "bg-[#1b1417]",
+    lightBgHex: "#f8eff1",
+    darkBgHex: "#1b1417",
+    headerLightHex: "#fffbfc",
+    headerDarkHex: "#261d21",
     panelLight: "bg-[#fffbfc]/90 border-[#ead5db]",
     panelDark: "bg-[#261d21]/90 border-[#3e2e35]",
     myBubbleLight: "bg-gradient-to-br from-[#965466] to-[#7c4352] text-white",
@@ -77,6 +89,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#dce9df",
     lightBg: "bg-[#edf3ee]",
     darkBg: "bg-[#141a16]",
+    lightBgHex: "#edf3ee",
+    darkBgHex: "#141a16",
+    headerLightHex: "#fbfdfb",
+    headerDarkHex: "#1e2721",
     panelLight: "bg-[#fbfdfb]/90 border-[#d3e1d6]",
     panelDark: "bg-[#1e2721]/90 border-[#303f35]",
     myBubbleLight: "bg-gradient-to-br from-[#4a6b54] to-[#3a5743] text-white",
@@ -97,6 +113,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#dce4f0",
     lightBg: "bg-[#ecf1f7]",
     darkBg: "bg-[#131820]",
+    lightBgHex: "#ecf1f7",
+    darkBgHex: "#131820",
+    headerLightHex: "#fafcff",
+    headerDarkHex: "#1c2430",
     panelLight: "bg-[#fafcff]/90 border-[#d4deec]",
     panelDark: "bg-[#1c2430]/90 border-[#2e3a4c]",
     myBubbleLight: "bg-gradient-to-br from-[#455e7f] to-[#344963] text-white",
@@ -117,6 +137,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#ede0d6",
     lightBg: "bg-[#f5ede6]",
     darkBg: "bg-[#1b1512]",
+    lightBgHex: "#f5ede6",
+    darkBgHex: "#1b1512",
+    headerLightHex: "#fffbf7",
+    headerDarkHex: "#261e1a",
     panelLight: "bg-[#fffbf7]/90 border-[#e7d6c9]",
     panelDark: "bg-[#261e1a]/90 border-[#3f3129]",
     myBubbleLight: "bg-gradient-to-br from-[#7c5640] to-[#634331] text-white",
@@ -137,6 +161,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#d7eaec",
     lightBg: "bg-[#eaf3f4]",
     darkBg: "bg-[#11191b]",
+    lightBgHex: "#eaf3f4",
+    darkBgHex: "#11191b",
+    headerLightHex: "#f9fdfd",
+    headerDarkHex: "#192427",
     panelLight: "bg-[#f9fdfd]/90 border-[#cde0e3]",
     panelDark: "bg-[#192427]/90 border-[#2b3c41]",
     myBubbleLight: "bg-gradient-to-br from-[#357780] to-[#265b63] text-white",
@@ -157,6 +185,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#e7e0f0",
     lightBg: "bg-[#f3eff8]",
     darkBg: "bg-[#17131d]",
+    lightBgHex: "#f3eff8",
+    darkBgHex: "#17131d",
+    headerLightHex: "#fcfaff",
+    headerDarkHex: "#231d2b",
     panelLight: "bg-[#fcfaff]/90 border-[#dfd6eb]",
     panelDark: "bg-[#231d2b]/90 border-[#3b3048]",
     myBubbleLight: "bg-gradient-to-br from-[#735c90] to-[#5b4774] text-white",
@@ -177,6 +209,10 @@ export const CHAT_THEMES: ChatTheme[] = [
     swatchSoft: "#eee5d3",
     lightBg: "bg-[#f6f3ec]",
     darkBg: "bg-[#111110]",
+    lightBgHex: "#f6f3ec",
+    darkBgHex: "#111110",
+    headerLightHex: "#fffefa",
+    headerDarkHex: "#1b1a18",
     panelLight: "bg-[#fffefa]/92 border-[#e3dac7]",
     panelDark: "bg-[#1b1a18]/92 border-[#33302a]",
     myBubbleLight: "bg-gradient-to-br from-[#35322c] to-[#1e1d19] text-[#faf4e8]",

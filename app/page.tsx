@@ -577,9 +577,36 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const unlocked =
+      Boolean(secret && profile) &&
+      (screen === "chat" || screen === "profile" || screen === "settings");
+    const theme = getChatTheme(prefs.chatTheme);
+    const pageBg = unlocked
+      ? dark
+        ? theme.darkBgHex
+        : theme.lightBgHex
+      : dark
+      ? "#171816"
+      : "#f3efe8";
+    const statusBarHex =
+      unlocked && screen === "chat"
+        ? dark
+          ? theme.headerDarkHex
+          : theme.headerLightHex
+        : pageBg;
+
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
-    document.body.style.background = dark ? "#20211f" : "#f5f2ec";
-  }, [dark]);
+    document.documentElement.style.background = statusBarHex;
+    document.body.style.background = pageBg;
+
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "theme-color";
+      document.head.appendChild(meta);
+    }
+    meta.content = statusBarHex;
+  }, [dark, secret, profile, screen, prefs.chatTheme]);
 
   // Keep mobile chat height locked to visualViewport so keyboard never hides header or input
   useEffect(() => {
@@ -5137,10 +5164,12 @@ export default function Home() {
       )}
 
       <div
-        className={`mx-auto flex w-full ${containerMaxWidth} flex-col px-3 transition-[max-width] duration-200 sm:px-5 ${
-          isFixedViewport
-            ? "min-h-0 flex-1 overflow-hidden pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2.5 sm:pt-3.5"
-            : "min-h-[100dvh] pb-6 pt-5 sm:pb-8 sm:pt-7"
+        className={`flex w-full flex-col transition-[max-width] duration-200 ${
+          isUnlockedWorkspace && screen === "chat"
+            ? "min-h-0 flex-1 overflow-hidden max-w-none px-0 pb-0 pt-0"
+            : isFixedViewport
+            ? `mx-auto ${containerMaxWidth} min-h-0 flex-1 overflow-hidden px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:pt-3.5`
+            : `mx-auto ${containerMaxWidth} min-h-[100dvh] px-3 pb-6 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-5 sm:pb-8 sm:pt-7`
         }`}
       >
         {!isUnlockedWorkspace && (
@@ -5450,10 +5479,18 @@ export default function Home() {
               <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
                 {/* Primary Full-Height Conversation */}
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                  {/* Slim Floating Chat Header */}
-                  <div
-                    className={`relative z-30 mb-1.5 flex shrink-0 items-center justify-between gap-1.5 rounded-[20px] border px-2.5 py-1.5 shadow-sm backdrop-blur-xl ${panel}`}
+                  {/* Seamless Docked Chat Header (blends into mobile status bar) */}
+                  <header
+                    style={{
+                      backgroundColor: dark
+                        ? chatTheme.headerDarkHex
+                        : chatTheme.headerLightHex,
+                    }}
+                    className={`relative z-30 shrink-0 border-b pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 backdrop-blur-xl ${
+                      dark ? "border-white/10" : "border-black/[0.08]"
+                    }`}
                   >
+                    <div className="mx-auto flex w-full max-w-[920px] items-center justify-between gap-1.5 px-2.5 sm:px-5">
                     <button
                       type="button"
                       onClick={() => {
@@ -5768,66 +5805,71 @@ export default function Home() {
                         </>
                       )}
                     </div>
-                  </div>
+                    </div>
+                  </header>
 
                   {(romanticMeta.pinnedMessageId || warmBanner) && (
-                    <div className="mb-1.5 flex shrink-0 flex-col gap-1">
-                      {warmBanner && (
-                        <div
-                          role="status"
-                          className={`ls-fade-up flex items-center justify-center gap-1.5 rounded-2xl border px-3 py-1.5 text-center text-xs font-medium shadow-sm backdrop-blur-md ${
-                            dark
-                              ? "border-rose-400/25 bg-rose-950/60 text-rose-200"
-                              : "border-rose-200 bg-rose-50/90 text-rose-700"
-                          }`}
-                        >
-                          <Heart size={12} className="fill-rose-500 text-rose-500" />
-                          <span>{warmBanner}</span>
-                        </div>
-                      )}
-                      {romanticMeta.pinnedMessageId &&
-                        romanticMeta.pinnedMessagePreview && (
+                    <div
+                      className={`shrink-0 border-b ${
+                        dark ? "border-white/10 bg-black/15" : "border-black/[0.06] bg-white/60"
+                      } backdrop-blur-md`}
+                    >
+                      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-1 px-3 py-1.5 sm:px-5">
+                        {warmBanner && (
                           <div
-                            className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-1 text-[11px] backdrop-blur-md ${panel}`}
+                            role="status"
+                            className={`ls-fade-up flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1 text-center text-xs font-medium ${
+                              dark
+                                ? "bg-rose-950/50 text-rose-200"
+                                : "bg-rose-50/90 text-rose-700"
+                            }`}
                           >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (romanticMeta.pinnedMessageId) {
-                                  jumpToMessage(romanticMeta.pinnedMessageId);
-                                }
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                            >
-                              <Pin size={11} className={`shrink-0 ${chatTheme.accentText}`} />
-                              <span className="truncate font-medium">
-                                {romanticMeta.pinnedMessagePreview}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateRomanticMeta(
-                                  (prev) => ({
-                                    ...prev,
-                                    pinnedMessageId: undefined,
-                                    pinnedMessagePreview: undefined,
-                                    updatedAt: Date.now(),
-                                  }),
-                                  "Unpinned"
-                                )
-                              }
-                              aria-label="Unpin message"
-                              className={`shrink-0 opacity-60 hover:opacity-100 ${muted}`}
-                            >
-                              <X size={13} />
-                            </button>
+                            <Heart size={12} className="fill-rose-500 text-rose-500" />
+                            <span>{warmBanner}</span>
                           </div>
                         )}
+                        {romanticMeta.pinnedMessageId &&
+                          romanticMeta.pinnedMessagePreview && (
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (romanticMeta.pinnedMessageId) {
+                                    jumpToMessage(romanticMeta.pinnedMessageId);
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              >
+                                <Pin size={11} className={`shrink-0 ${chatTheme.accentText}`} />
+                                <span className="truncate font-medium">
+                                  {romanticMeta.pinnedMessagePreview}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateRomanticMeta(
+                                    (prev) => ({
+                                      ...prev,
+                                      pinnedMessageId: undefined,
+                                      pinnedMessagePreview: undefined,
+                                      updatedAt: Date.now(),
+                                    }),
+                                    "Unpinned"
+                                  )
+                                }
+                                aria-label="Unpin message"
+                                className={`shrink-0 opacity-60 hover:opacity-100 ${muted}`}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          )}
+                      </div>
                     </div>
                   )}
 
-                  {/* Full-Height Scrollable Messages Surface */}
+                  {/* Full-Bleed Scrollable Messages Surface */}
                   <div
                     onClick={() => {
                       if (headerMenuOpen) {
@@ -5835,10 +5877,8 @@ export default function Home() {
                         setShowLoveInMenu(false);
                       }
                     }}
-                    className={`relative min-h-0 flex-1 overflow-hidden rounded-[22px] border px-2.5 pt-2 sm:px-4 sm:pt-3 ${
-                      dark
-                        ? "border-[#343530] bg-black/15"
-                        : "border-[#e4dbce]/80 bg-white/35"
+                    className={`relative min-h-0 flex-1 overflow-hidden ${
+                      dark ? "bg-black/15" : "bg-white/25"
                     }`}
                   >
                     <ChatWallpaper
@@ -5868,11 +5908,12 @@ export default function Home() {
                     <div
                       ref={chatScrollRef}
                       onScroll={handleChatScroll}
-                      className="ls-scroll relative z-10 h-full overflow-y-auto overscroll-contain pb-3 pr-0.5"
+                      className="ls-scroll relative z-10 h-full w-full overflow-y-auto overscroll-contain"
                       aria-live="polite"
                     >
+                      <div className="mx-auto flex min-h-full w-full max-w-[920px] flex-col px-2.5 pb-3 pt-2.5 sm:px-5 sm:pt-3.5">
                       {messages.length === 0 && (
-                        <div className="flex h-full min-h-[240px] flex-col items-center justify-center px-4 text-center">
+                        <div className="flex flex-1 min-h-[240px] flex-col items-center justify-center px-4 text-center">
                           <div
                             className={`mb-4 flex h-14 w-14 items-center justify-center rounded-[20px] border shadow-sm ${
                               dark
@@ -6020,6 +6061,7 @@ export default function Home() {
                           </div>
                         </div>
                       )}
+                      </div>
                     </div>
 
                     {(unreadCount > 0 || showScrollBottom) && (
@@ -6049,45 +6091,58 @@ export default function Home() {
                     )}
                   </div>
 
-                  {notice && (
-                    <p className={`mt-1 shrink-0 text-center text-[11px] ${muted}`}>
-                      {notice}
-                    </p>
-                  )}
+                  <div
+                    style={{
+                      backgroundColor: dark
+                        ? `${chatTheme.headerDarkHex}e6`
+                        : `${chatTheme.headerLightHex}e6`,
+                    }}
+                    className={`shrink-0 border-t pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-0.5 backdrop-blur-xl ${
+                      dark ? "border-white/10" : "border-black/[0.07]"
+                    }`}
+                  >
+                    <div className="mx-auto w-full max-w-[920px] px-2 sm:px-5">
+                      {notice && (
+                        <p className={`pt-1 text-center text-[11px] ${muted}`}>
+                          {notice}
+                        </p>
+                      )}
 
-                  <ChatComposer
-                    dark={dark}
-                    panelClass={panel}
-                    mutedClass={muted}
-                    accentClass={chatTheme.accentBg}
-                    myRole={profile.role}
-                    partnerDisplay={partnerDisplay}
-                    draftStorageRoom={profile.roomFingerprint}
-                    replyingTo={replyingTo}
-                    editingMessage={editingMessage}
-                    uploadingMedia={uploadingMedia}
-                    enterToSend={Boolean(prefs.enterToSend)}
-                    onCancelReply={() => setReplyingTo(null)}
-                    onCancelEdit={() => setEditingMessage(null)}
-                    onTyping={sendTypingSignal}
-                    onSendText={(txt) => void sendTextMessage(txt)}
-                    onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
-                    onPickImages={(files, caption, viewOnce, hd) =>
-                      void handleImagesPicked(files, caption, viewOnce, hd)
-                    }
-                    onPickVideo={(file, caption, meta) =>
-                      void handleVideoPicked(file, caption, meta)
-                    }
-                    onPickFile={(file, caption) =>
-                      void handleFilePicked(file, caption)
-                    }
-                    onSendAudio={(bytes, mime, dur, viewOnce) =>
-                      void handleAudioRecorded(bytes, mime, dur, viewOnce)
-                    }
-                    onMediaPickerOpen={handleMediaPickerOpen}
-                    onMediaPickerClose={handleMediaPickerClose}
-                    onMicError={(msg) => showTempNotice(msg, 3200)}
-                  />
+                      <ChatComposer
+                        dark={dark}
+                        panelClass={panel}
+                        mutedClass={muted}
+                        accentClass={chatTheme.accentBg}
+                        myRole={profile.role}
+                        partnerDisplay={partnerDisplay}
+                        draftStorageRoom={profile.roomFingerprint}
+                        replyingTo={replyingTo}
+                        editingMessage={editingMessage}
+                        uploadingMedia={uploadingMedia}
+                        enterToSend={Boolean(prefs.enterToSend)}
+                        onCancelReply={() => setReplyingTo(null)}
+                        onCancelEdit={() => setEditingMessage(null)}
+                        onTyping={sendTypingSignal}
+                        onSendText={(txt) => void sendTextMessage(txt)}
+                        onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
+                        onPickImages={(files, caption, viewOnce, hd) =>
+                          void handleImagesPicked(files, caption, viewOnce, hd)
+                        }
+                        onPickVideo={(file, caption, meta) =>
+                          void handleVideoPicked(file, caption, meta)
+                        }
+                        onPickFile={(file, caption) =>
+                          void handleFilePicked(file, caption)
+                        }
+                        onSendAudio={(bytes, mime, dur, viewOnce) =>
+                          void handleAudioRecorded(bytes, mime, dur, viewOnce)
+                        }
+                        onMediaPickerOpen={handleMediaPickerOpen}
+                        onMediaPickerClose={handleMediaPickerClose}
+                        onMicError={(msg) => showTempNotice(msg, 3200)}
+                      />
+                    </div>
+                  </div>
                 </div>
               </section>
             )}
