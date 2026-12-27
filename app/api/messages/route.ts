@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
       !msg ||
       !UUID_RE.test(String(msg.id || "")) ||
       !["A", "B"].includes(String(msg.sender || "")) ||
-      !["text", "image", "audio", "call"].includes(String(msg.msgType || "text")) ||
+      !["text", "image", "video", "audio", "file", "call"].includes(String(msg.msgType || "text")) ||
       typeof msg.ciphertext !== "string" ||
       msg.ciphertext.length === 0 ||
       msg.ciphertext.length > MAX_CIPHERTEXT_LEN ||
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
       {
         id: String(msg.id),
         sender: msg.sender,
-        msgType: (msg.msgType || "text") as "text" | "image" | "audio" | "call",
+        msgType: (msg.msgType || "text") as "text" | "image" | "video" | "audio" | "file" | "call",
         ciphertext: msg.ciphertext,
         createdAt: Number(msg.createdAt),
       },

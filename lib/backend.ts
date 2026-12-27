@@ -46,7 +46,7 @@ export interface StoredMessageRow {
   id: string;
   room_id: string;
   sender: "A" | "B";
-  msg_type: "text" | "image" | "audio" | "call";
+  msg_type: "text" | "image" | "video" | "audio" | "file" | "call";
   ciphertext: string;
   status: "sent" | "delivered" | "read";
   created_at: number;
@@ -377,7 +377,7 @@ export async function saveRoomMessage(
   message: {
     id: string;
     sender: "A" | "B";
-    msgType: "text" | "image" | "audio" | "call";
+    msgType: "text" | "image" | "video" | "audio" | "file" | "call";
     ciphertext: string;
     createdAt: number;
   },
@@ -416,8 +416,14 @@ export async function saveRoomMessage(
       .select("*")
       .single();
 
-    // Compatibility fallback if existing DB check constraint hasn't added 'audio' yet
-    if (error && row.msg_type === "audio" && /check/i.test(error.message)) {
+    // Compatibility fallback if existing DB check constraint hasn't added 'audio', 'video', or 'file' yet
+    if (
+      error &&
+      (row.msg_type === "audio" ||
+        row.msg_type === "video" ||
+        row.msg_type === "file") &&
+      /check/i.test(error.message)
+    ) {
       const fallback = await sb
         .from("ls_messages")
         .insert({ ...row, msg_type: "image" })

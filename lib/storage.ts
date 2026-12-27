@@ -321,6 +321,7 @@ export async function loadMessages(
         sender: item.sender === "B" ? "B" : "A",
         msgType:
           item.msgType === "image" ||
+          item.msgType === "video" ||
           item.msgType === "audio" ||
           item.msgType === "call"
             ? item.msgType
@@ -591,7 +592,12 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         chatWallpaper: "as-doodle",
         disappearAfterSec: 0,
         pushDisguisePreset: "default",
+        chatSoundEnabled: true,
+        sendSoundEnabled: true,
+        hapticsEnabled: true,
         notificationSound: "chime",
+        fontSize: "normal",
+        enterToSend: false,
       };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
@@ -605,14 +611,36 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         : "default";
     const sound = parsed.notificationSound;
     const validSound =
-      sound === "bell" || sound === "none" ? sound : "chime";
+      sound === "bell" || sound === "pop" || sound === "droplet" || sound === "none"
+        ? sound
+        : "chime";
+    const wp = parsed.chatWallpaper;
+    const validWallpaper =
+      wp === "none" || wp === "dots" || wp === "glow" || wp === "custom"
+        ? wp
+        : "as-doodle";
+    const wpOpacity =
+      typeof parsed.customWallpaperOpacity === "number" &&
+      Number.isFinite(parsed.customWallpaperOpacity)
+        ? Math.min(0.95, Math.max(0.15, parsed.customWallpaperOpacity))
+        : 0.45;
+    const wpBlur =
+      typeof parsed.customWallpaperBlur === "number" &&
+      Number.isFinite(parsed.customWallpaperBlur)
+        ? Math.min(12, Math.max(0, parsed.customWallpaperBlur))
+        : 0;
+    const fs = parsed.fontSize;
+    const validFontSize =
+      fs === "compact" || fs === "cozy" ? fs : "normal";
     return {
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
       autoLockOnHide:
         parsed.autoLockOnHide === undefined ? true : Boolean(parsed.autoLockOnHide),
       chatTheme:
         typeof parsed.chatTheme === "string" ? parsed.chatTheme : "warm-paper",
-      chatWallpaper: parsed.chatWallpaper === "none" ? "none" : "as-doodle",
+      chatWallpaper: validWallpaper,
+      customWallpaperOpacity: wpOpacity,
+      customWallpaperBlur: wpBlur,
       disappearAfterSec:
         typeof parsed.disappearAfterSec === "number" &&
         Number.isFinite(parsed.disappearAfterSec) &&
@@ -628,7 +656,21 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         typeof parsed.partnerNickname === "string"
           ? parsed.partnerNickname.slice(0, 24)
           : "",
+      chatSoundEnabled:
+        parsed.chatSoundEnabled === undefined
+          ? validSound !== "none"
+          : Boolean(parsed.chatSoundEnabled),
+      sendSoundEnabled:
+        parsed.sendSoundEnabled === undefined
+          ? true
+          : Boolean(parsed.sendSoundEnabled),
+      hapticsEnabled:
+        parsed.hapticsEnabled === undefined
+          ? true
+          : Boolean(parsed.hapticsEnabled),
       notificationSound: validSound,
+      fontSize: validFontSize,
+      enterToSend: Boolean(parsed.enterToSend),
       myBio:
         typeof parsed.myBio === "string" ? parsed.myBio.slice(0, 120) : "",
     };
@@ -640,7 +682,12 @@ export function loadRoomPrefs(room: string): RoomPrefs {
       chatWallpaper: "as-doodle",
       disappearAfterSec: 0,
       pushDisguisePreset: "default",
+      chatSoundEnabled: true,
+      sendSoundEnabled: true,
+      hapticsEnabled: true,
       notificationSound: "chime",
+      fontSize: "normal",
+      enterToSend: false,
     };
   }
 }
@@ -690,6 +737,53 @@ export function savePartnerName(room: string, name: string): void {
     if (name.trim()) {
       localStorage.setItem(`ls-partner-${room}`, name.trim().slice(0, 24));
     }
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadPartnerLastSeen(room: string): number | null {
+  try {
+    const raw = localStorage.getItem(`ls-lastseen-${room}`);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePartnerLastSeen(room: string, ts: number): void {
+  try {
+    if (Number.isFinite(ts) && ts > 0) {
+      localStorage.setItem(`ls-lastseen-${room}`, String(Math.round(ts)));
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadCustomWallpaper(room: string): string | null {
+  try {
+    const val = localStorage.getItem(`ls-wallpaper-${room}`);
+    return val && val.startsWith("data:image/") ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomWallpaper(room: string, dataUrl: string): boolean {
+  try {
+    localStorage.setItem(`ls-wallpaper-${room}`, dataUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeCustomWallpaper(room: string): void {
+  try {
+    localStorage.removeItem(`ls-wallpaper-${room}`);
   } catch {
     // Ignore
   }
@@ -799,6 +893,26 @@ export function normalizeRomanticMeta(
         }))
     : undefined;
 
+  const avatars: RomanticMeta["avatars"] = {};
+  if (raw.avatars && typeof raw.avatars === "object") {
+    for (const r of ["A", "B"] as const) {
+      const av = raw.avatars[r];
+      if (typeof av === "string" && av.startsWith("data:image/") && av.length <= 95_000) {
+        avatars[r] = av;
+      }
+    }
+  }
+
+  const bios: RomanticMeta["bios"] = {};
+  if (raw.bios && typeof raw.bios === "object") {
+    for (const r of ["A", "B"] as const) {
+      const b = raw.bios[r];
+      if (typeof b === "string" && b.trim()) {
+        bios[r] = b.trim().slice(0, 100);
+      }
+    }
+  }
+
   return {
     togetherSince:
       typeof raw.togetherSince === "string" ? raw.togetherSince : "",
@@ -814,6 +928,8 @@ export function normalizeRomanticMeta(
         ? raw.pinnedMessagePreview.slice(0, 120)
         : undefined,
     moods: Object.keys(moods).length > 0 ? moods : undefined,
+    avatars: Object.keys(avatars).length > 0 ? avatars : undefined,
+    bios: Object.keys(bios).length > 0 ? bios : undefined,
     bucketList,
     sharedNotes,
     dailyAnswers,

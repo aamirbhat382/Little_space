@@ -3,6 +3,8 @@
 import { useMemo, useState } from "react";
 import { Search, Star, X } from "lucide-react";
 import { EncryptedImage } from "@/components/EncryptedImage";
+import { formatStickerPreview } from "@/lib/emoji-stickers";
+import { formatTime12h } from "@/lib/format-time";
 import type { ChatMessage, MediaAttachment, Role } from "@/lib/types";
 
 function highlightMatch(text: string, query: string) {
@@ -171,15 +173,12 @@ export function SpaceSearchView({
                     day: "numeric",
                   })}{" "}
                   ·{" "}
-                  {new Date(m.createdAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {formatTime12h(m.createdAt)}
                 </span>
               </div>
               <p className="mt-1 line-clamp-2 text-xs leading-relaxed opacity-90">
                 {m.text
-                  ? highlightMatch(m.text, trimmed)
+                  ? highlightMatch(formatStickerPreview(m.text), trimmed)
                   : m.msgType === "image"
                   ? "Photo"
                   : m.msgType === "audio"

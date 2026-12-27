@@ -11,6 +11,7 @@ import {
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   ArrowDown,
+  ArrowLeft,
   BookOpen,
   ChevronRight,
   Copy,
@@ -22,10 +23,12 @@ import {
   LockKeyhole,
   MessageCircle,
   Moon,
+  MoreVertical,
   Palette,
   Phone,
   Pin,
   Search,
+  Settings2,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -39,11 +42,6 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import {
-  DesktopSideNav,
-  MobileBottomNav,
-  type AppSection,
-} from "@/components/AppNavigation";
 import { CallOverlay } from "@/components/CallOverlay";
 import { SpaceSearchView } from "@/components/ChatBrowsePanel";
 import { ChatComposer } from "@/components/ChatComposer";
@@ -52,11 +50,15 @@ import { DecoyNotes } from "@/components/DecoyNotes";
 import { FakeAiChat } from "@/components/FakeAiChat";
 import { GalleryView } from "@/components/GalleryView";
 import { JournalCover } from "@/components/JournalCover";
-import { MemoriesView } from "@/components/MemoriesView";
 import { MessageBubble } from "@/components/MessageBubble";
-import { OurSpaceView } from "@/components/OurSpaceView";
+import { PermissionsCard } from "@/components/PermissionsCard";
 import { PinPad } from "@/components/PinPad";
-import { playGentleSound, triggerHaptic } from "@/lib/couple-prompts";
+import {
+  LOVE_GESTURES,
+  playGentleSound,
+  playSendPop,
+  triggerHaptic,
+} from "@/lib/couple-prompts";
 import { CHAT_THEMES, getChatTheme } from "@/lib/chat-themes";
 import {
   clearCryptoCache,
@@ -69,28 +71,38 @@ import {
   warmRoomCrypto,
   wrapVault,
 } from "@/lib/crypto";
-import { compressImageForEncryption } from "@/lib/image-utils";
+import {
+  compressImageForEncryption,
+} from "@/lib/image-utils";
+import { formatStickerPreview } from "@/lib/emoji-stickers";
+import { formatLastSeen } from "@/lib/format-time";
+import { compressAvatarDataUrl } from "@/lib/video-compress";
 import {
   clearRoomLocalMeta,
   clearVault,
   flushScheduledSaves,
   getVault,
   hashPinLocally,
+  loadCustomWallpaper,
   loadDecoyNotes,
   loadDisguiseConfig,
   loadMessages,
   loadNotifiedIds,
+  loadPartnerLastSeen,
   loadPartnerName,
   loadRomanticMeta,
   loadRoomPrefs,
   loadThemeDark,
+  removeCustomWallpaper,
   removeEncryptedMediaLocal,
   resolvePushCover,
+  saveCustomWallpaper,
   saveDecoyNotes,
   saveDisguiseConfig,
   saveGestureVaultPayload,
   saveMessages,
   saveNotifiedIds,
+  savePartnerLastSeen,
   savePartnerName,
   saveProfile,
   savePushCoverLocal,
@@ -106,6 +118,7 @@ import {
   buildEncryptedMessageRow,
   createSpaceOnServer,
   decryptEncryptedRow,
+  deleteAttachmentMediaOnServer,
   deleteMessageOnServer,
   downloadEncryptedImage,
   downloadViewOnceImageUrl,
@@ -128,14 +141,18 @@ import {
   subscribeMailboxPush,
   unsubscribeMailboxPush,
   uploadEncryptedAudio,
+  uploadEncryptedFile,
   uploadEncryptedImage,
+  uploadEncryptedVideo,
   type CallSignalPayload,
   type EncryptedServerRow,
   type PushConfigResponse,
   type RoomStatusResponse,
 } from "@/lib/transport";
 import type {
+  ChatFontSize,
   ChatMessage,
+  ChatWallpaperPreset,
   DecoyNote,
   DisguiseConfig,
   LocalProfile,
@@ -155,12 +172,19 @@ type Screen =
   | "setup"
   | "invite"
   | "chat"
-  | "memories"
-  | "gallery"
-  | "our-space"
+  | "profile"
   | "settings"
   | "decoy-notes"
   | "fake-ai";
+
+function formatDisappearBadge(sec?: number): string | null {
+  if (!sec || sec <= 0) return null;
+  if (sec >= 604800 && sec % 604800 === 0) return `${sec / 604800}w`;
+  if (sec === 86400) return "24h";
+  if (sec >= 86400) return `${Math.round(sec / 86400)}d`;
+  if (sec >= 3600) return `${Math.round(sec / 3600)}h`;
+  return `${Math.max(1, Math.round(sec / 60))}m`;
+}
 
 interface ActiveCallState {
   callId: string;
@@ -256,6 +280,9 @@ export default function Home() {
 
   const [online, setOnline] = useState(false);
   const [partnerOnline, setPartnerOnline] = useState(false);
+  const [partnerLastSeen, setPartnerLastSeen] = useState<number | null>(null);
+  const [lastSeenTick, setLastSeenTick] = useState(0);
+  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(null);
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [roomStatus, setRoomStatus] = useState<RoomStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -266,7 +293,11 @@ export default function Home() {
     "A little space for thoughts, moments and things worth remembering."
   );
   const [dark, setDark] = useState(false);
-  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [showLoveInMenu, setShowLoveInMenu] = useState(false);
+  const [profileTab, setProfileTab] = useState<"media" | "search">("media");
+  const [profileLoveOpen, setProfileLoveOpen] = useState(false);
+  const [uploadProgressMap, setUploadProgressMap] = useState<Record<string, number>>({});
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
@@ -278,6 +309,10 @@ export default function Home() {
 
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [callSignals, setCallSignals] = useState<CallSignalPayload[]>([]);
+  const [callReactionState, setCallReactionState] = useState<{
+    id: number;
+    emoji: string;
+  } | null>(null);
   const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(null);
 
   const [disguiseConfig, setDisguiseConfig] = useState<DisguiseConfig>({
@@ -299,6 +334,12 @@ export default function Home() {
     autoLockOnHide: true,
     chatTheme: "warm-paper",
     chatWallpaper: "as-doodle",
+    chatSoundEnabled: true,
+    sendSoundEnabled: true,
+    hapticsEnabled: true,
+    notificationSound: "chime",
+    fontSize: "normal",
+    enterToSend: false,
   });
   const [romanticMeta, setRomanticMeta] = useState<RomanticMeta>({ updatedAt: 0 });
   const [floatingHearts, setFloatingHearts] = useState<Array<{ id: number; left: number }>>([]);
@@ -359,6 +400,22 @@ export default function Home() {
   const wrongPinCountRef = useRef(0);
   const lastHeartPulseSeenRef = useRef(0);
   const warmBannerTimerRef = useRef<number | null>(null);
+  const partnerOnlineRef = useRef(false);
+  const partnerLastSeenRef = useRef<number | null>(null);
+  const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const callReactionSeqRef = useRef(0);
+
+  const recordPartnerLastSeen = useCallback((ts: number, fp?: string) => {
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    if (partnerLastSeenRef.current && ts <= partnerLastSeenRef.current) return;
+    partnerLastSeenRef.current = ts;
+    setPartnerLastSeen(ts);
+    const roomFp = fp || profileRef.current?.roomFingerprint;
+    if (roomFp) {
+      savePartnerLastSeen(roomFp, ts);
+    }
+  }, []);
 
   useEffect(() => {
     secretRef.current = secret;
@@ -954,15 +1011,17 @@ export default function Home() {
           discoveredName ||
           partnerName ||
           "Your person";
-        const msgText =
-          incomingPulse.gesture === "hug"
-            ? `${label} sent you a warm hug`
-            : incomingPulse.gesture === "kiss"
-            ? `${label} sent you a kiss`
-            : `${label} is thinking of you`;
+        const found = LOVE_GESTURES.find((g) => g.id === incomingPulse.gesture);
+        const msgText = found
+          ? found.receivedNotice(label)
+          : `${label} is thinking of you`;
         triggerHeartShower(msgText);
-        playGentleSound(prefsRef.current.notificationSound || "chime");
-        triggerHaptic(18);
+        if (prefsRef.current.chatSoundEnabled !== false) {
+          playGentleSound(prefsRef.current.notificationSound || "chime");
+        }
+        if (prefsRef.current.hapticsEnabled !== false) {
+          triggerHaptic(18);
+        }
       }
 
       if (changed || toMarkRead.length > 0 || toMarkDelivered.length > 0) {
@@ -998,18 +1057,34 @@ export default function Home() {
         (m) => m.msgType !== "call" && !notifiedIdsRef.current.has(m.id)
       );
 
+      if (newlyArrivedPartner.length > 0) {
+        const latestPartnerTs = Math.max(
+          ...newlyArrivedPartner.map((m) => m.createdAt || 0)
+        );
+        if (latestPartnerTs > 0) {
+          recordPartnerLastSeen(latestPartnerTs, activeProfile.roomFingerprint);
+        }
+      }
+
       if (unnotified.length > 0) {
         unnotified.forEach((m) => notifiedIdsRef.current.add(m.id));
         saveNotifiedIds(activeProfile.roomFingerprint, notifiedIdsRef.current);
 
         if (!activelyViewingChat) {
           setUnreadCount((c) => c + unnotified.length);
-          playGentleSound(prefsRef.current.notificationSound || "chime");
+          if (prefsRef.current.chatSoundEnabled !== false) {
+            playGentleSound(prefsRef.current.notificationSound || "chime");
+          }
           void triggerPrivacyNotification();
         } else if (!isAtBottomRef.current) {
           setUnreadCount((c) => c + unnotified.length);
-          playGentleSound(prefsRef.current.notificationSound || "chime");
+          if (prefsRef.current.chatSoundEnabled !== false) {
+            playGentleSound(prefsRef.current.notificationSound || "chime");
+          }
         } else {
+          if (prefsRef.current.chatSoundEnabled !== false) {
+            playGentleSound(prefsRef.current.notificationSound || "chime");
+          }
           window.requestAnimationFrame(() => scrollToBottom(true));
         }
       }
@@ -1083,25 +1158,64 @@ export default function Home() {
     let pollTimer: number | null = null;
     let callTimer: number | null = null;
     let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
+    const removingChannels = new WeakSet<RealtimeChannel>();
 
     const sb = getSupabaseBrowser();
+    const safeRemoveChannel = (channel: RealtimeChannel | null) => {
+      if (!sb || !channel || removingChannels.has(channel)) return;
+      removingChannels.add(channel);
+      if (realtimeChannelRef.current === channel) {
+        realtimeChannelRef.current = null;
+      }
+      try {
+        void sb.removeChannel(channel).catch(() => undefined);
+      } catch {
+        // Ignore teardown errors from already-closed channels
+      }
+    };
+
     const connectRealtime = () => {
       if (!sb || cancelled) return;
       void roomRealtimeChannel(secret.code).then((channelName) => {
         if (cancelled) return;
-        if (realtimeChannelRef.current) {
-          void sb.removeChannel(realtimeChannelRef.current);
+        const prevCh = realtimeChannelRef.current;
+        if (prevCh) {
           realtimeChannelRef.current = null;
+          safeRemoveChannel(prevCh);
         }
         const ch = sb.channel(channelName, {
           config: { presence: { key: profile.role } },
         });
         realtimeChannelRef.current = ch;
+        let handlingClose = false;
 
         ch.on("presence", { event: "sync" }, () => {
           const state = ch.presenceState();
           const partnerRole = profile.role === "A" ? "B" : "A";
-          setPartnerOnline(Boolean(state[partnerRole]?.length));
+          const isOnlineNow = Boolean(state[partnerRole]?.length);
+          if (partnerOnlineRef.current && !isOnlineNow) {
+            recordPartnerLastSeen(Date.now(), profile.roomFingerprint);
+          } else if (isOnlineNow) {
+            recordPartnerLastSeen(Date.now(), profile.roomFingerprint);
+          }
+          partnerOnlineRef.current = isOnlineNow;
+          setPartnerOnline(isOnlineNow);
+        });
+
+        ch.on("presence", { event: "leave" }, ({ key }) => {
+          const partnerRole = profile.role === "A" ? "B" : "A";
+          if (key === partnerRole) {
+            partnerOnlineRef.current = false;
+            setPartnerOnline(false);
+            recordPartnerLastSeen(Date.now(), profile.roomFingerprint);
+          }
+        });
+
+        ch.on("broadcast", { event: "last-seen" }, (msg) => {
+          if (msg.payload?.sender === profile.role) return;
+          const ts = Number(msg.payload?.at) || Date.now();
+          recordPartnerLastSeen(ts, profile.roomFingerprint);
         });
 
         ch.on("broadcast", { event: "msg" }, async (msg) => {
@@ -1129,6 +1243,7 @@ export default function Home() {
 
             const incoming = decrypted.message;
             if (incoming.expiresAt && incoming.expiresAt <= Date.now()) return;
+            recordPartnerLastSeen(Date.now(), profile.roomFingerprint);
             const already = messagesRef.current.some((m) => m.id === incoming.id);
             if (already) return;
 
@@ -1341,23 +1456,37 @@ export default function Home() {
           try {
             const payload = JSON.parse(
               await decryptMessage(secret.code, String(msg.payload.cipher))
-            ) as { sentAt?: number; gesture?: string };
+            ) as { sentAt?: number; gesture?: string; callReaction?: string };
+            if (
+              typeof payload.callReaction === "string" &&
+              payload.callReaction.length > 0 &&
+              payload.callReaction.length <= 16
+            ) {
+              setCallReactionState({
+                id: ++callReactionSeqRef.current,
+                emoji: payload.callReaction,
+              });
+              return;
+            }
             const sentAt = Number(payload.sentAt) || Date.now();
             if (sentAt <= lastHeartPulseSeenRef.current) return;
             lastHeartPulseSeenRef.current = sentAt;
+            recordPartnerLastSeen(sentAt, profile.roomFingerprint);
             const label =
               prefsRef.current.partnerNickname?.trim() ||
               partnerName ||
               "Your person";
-            const banner =
-              payload.gesture === "hug"
-                ? `${label} sent you a warm hug`
-                : payload.gesture === "kiss"
-                ? `${label} sent you a kiss`
-                : `${label} is thinking of you`;
+            const found = LOVE_GESTURES.find((g) => g.id === payload.gesture);
+            const banner = found
+              ? found.receivedNotice(label)
+              : `${label} is thinking of you`;
             triggerHeartShower(banner);
-            playGentleSound(prefsRef.current.notificationSound || "chime");
-            triggerHaptic(18);
+            if (prefsRef.current.chatSoundEnabled !== false) {
+              playGentleSound(prefsRef.current.notificationSound || "chime");
+            }
+            if (prefsRef.current.hapticsEnabled !== false) {
+              triggerHaptic(18);
+            }
           } catch {
             // Ignore malformed pulse
           }
@@ -1387,6 +1516,7 @@ export default function Home() {
 
         ch.on("broadcast", { event: "typing" }, async (msg) => {
           if (msg.payload?.sender === profile.role) return;
+          recordPartnerLastSeen(Date.now(), profile.roomFingerprint);
           setPartnerTyping(true);
           if (screenRef.current === "chat" && isAtBottomRef.current) {
             window.requestAnimationFrame(() => scrollToBottom(true));
@@ -1424,9 +1554,10 @@ export default function Home() {
           }
         });
 
-        ch.subscribe(async (status) => {
-          if (cancelled) return;
+        ch.subscribe((status) => {
+          if (cancelled || handlingClose || removingChannels.has(ch)) return;
           if (status === "SUBSCRIBED") {
+            reconnectAttempts = 0;
             void ch.track({ role: profile.role, at: Date.now() });
             void refreshMessages();
           } else if (
@@ -1434,16 +1565,20 @@ export default function Home() {
             status === "TIMED_OUT" ||
             status === "CLOSED"
           ) {
+            handlingClose = true;
             if (realtimeChannelRef.current === ch) {
               realtimeChannelRef.current = null;
             }
-            void sb.removeChannel(ch);
+            // Defer removal so we never re-enter Phoenix Channel.leave() inside onClose
+            window.setTimeout(() => safeRemoveChannel(ch), 0);
             if (reconnectTimer === null && !cancelled) {
+              const delay = Math.min(15000, 2500 * Math.pow(1.5, reconnectAttempts));
+              reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
               reconnectTimer = window.setTimeout(() => {
                 reconnectTimer = null;
                 connectRealtime();
                 void refreshMessages();
-              }, 2500);
+              }, delay);
             }
           }
         });
@@ -1548,14 +1683,16 @@ export default function Home() {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("focus", onFocus);
       navigator.serviceWorker?.removeEventListener("message", onSwMessage);
-      if (realtimeChannelRef.current && sb) {
-        void sb.removeChannel(realtimeChannelRef.current);
+      if (realtimeChannelRef.current) {
+        const ch = realtimeChannelRef.current;
         realtimeChannelRef.current = null;
+        safeRemoveChannel(ch);
       }
+      partnerOnlineRef.current = false;
       setPartnerOnline(false);
       setPartnerTyping(false);
     };
-  }, [handleIncomingCallSignals, profile, refreshMessages, secret]);
+  }, [handleIncomingCallSignals, profile, recordPartnerLastSeen, refreshMessages, secret]);
 
   // Automatic exponential backoff retry while open whenever messages are failed or stale in sending
   useEffect(() => {
@@ -1619,6 +1756,15 @@ export default function Home() {
   }, [commitMessages, profile, secret]);
 
   const lockSpace = useCallback(async () => {
+    if (realtimeChannelRef.current && profileRef.current) {
+      void realtimeChannelRef.current
+        .send({
+          type: "broadcast",
+          event: "last-seen",
+          payload: { sender: profileRef.current.role, at: Date.now() },
+        })
+        .catch(() => undefined);
+    }
     if (profileRef.current) {
       await flushScheduledSaves(profileRef.current.roomFingerprint).catch(
         () => undefined
@@ -1651,13 +1797,34 @@ export default function Home() {
     setCallSignals([]);
     setShowCode(false);
     setUnlockPin("");
+    partnerOnlineRef.current = false;
+    partnerLastSeenRef.current = null;
+    setPartnerLastSeen(null);
+    setCustomWallpaperUrl(null);
     setScreen("home");
     setError("");
   }, [revokeAllMediaUrls]);
 
+  useEffect(() => {
+    if (screen !== "chat" || partnerOnline || !partnerLastSeen) return;
+    const timer = window.setInterval(() => {
+      setLastSeenTick((t) => t + 1);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [screen, partnerOnline, partnerLastSeen]);
+
   // Strict privacy auto-lock on background (paused only during active calls or file picker)
   useEffect(() => {
     const flushNow = () => {
+      if (realtimeChannelRef.current && profileRef.current) {
+        void realtimeChannelRef.current
+          .send({
+            type: "broadcast",
+            event: "last-seen",
+            payload: { sender: profileRef.current.role, at: Date.now() },
+          })
+          .catch(() => undefined);
+      }
       if (profileRef.current) {
         void flushScheduledSaves(profileRef.current.roomFingerprint).catch(
           () => undefined
@@ -1733,6 +1900,19 @@ export default function Home() {
     messagesRef.current = history;
     const loadedPrefs = loadRoomPrefs(fp);
     const loadedRomantic = loadRomanticMeta(fp);
+    const loadedWallpaper = loadCustomWallpaper(fp);
+    const storedLastSeen = loadPartnerLastSeen(fp);
+    const latestPartnerMsgTs = history.reduce(
+      (max, m) => (m.sender !== nextProfile.role && m.createdAt > max ? m.createdAt : max),
+      0
+    );
+    const initialLastSeen = Math.max(storedLastSeen || 0, latestPartnerMsgTs) || null;
+    partnerLastSeenRef.current = initialLastSeen;
+    setPartnerLastSeen(initialLastSeen);
+    if (initialLastSeen && (!storedLastSeen || initialLastSeen > storedLastSeen)) {
+      savePartnerLastSeen(fp, initialLastSeen);
+    }
+    setCustomWallpaperUrl(loadedWallpaper);
     const cover = resolvePushCover(loadedPrefs);
     void savePushCoverLocal(cover.title, cover.body);
     setPartnerName(loadPartnerName(fp));
@@ -2031,6 +2211,15 @@ export default function Home() {
 
       setReplyingTo(null);
       activeSendStartedAtRef.current.set(id, createdAt);
+      if (
+        prefsRef.current.chatSoundEnabled !== false &&
+        prefsRef.current.sendSoundEnabled !== false
+      ) {
+        playSendPop();
+      }
+      if (prefsRef.current.hapticsEnabled !== false) {
+        triggerHaptic(8);
+      }
       void commitMessages((prev) => [...prev, message], "immediate");
       window.requestAnimationFrame(() => scrollToBottom(true));
 
@@ -2084,7 +2273,7 @@ export default function Home() {
   );
 
   const handleImagePicked = useCallback(
-    async (file: File, caption: string, viewOnce = false) => {
+    async (file: File, caption: string, viewOnce = false, hd = false) => {
       pickingMediaRef.current = false;
       const activeSecret = secretRef.current;
       const activeProfile = profileRef.current;
@@ -2118,12 +2307,15 @@ export default function Home() {
       };
       setReplyingTo(null);
 
-      // Show instant preview in chat immediately without blocking the composer!
       await commitMessages((prev) => [...prev, initialMessage], "immediate");
       window.requestAnimationFrame(() => scrollToBottom(true));
 
       try {
-        const compressed = await compressImageForEncryption(file);
+        const compressed = await compressImageForEncryption(
+          file,
+          hd ? 1920 : 1280,
+          hd ? 0.9 : 0.82
+        );
         const attachment = await uploadEncryptedImage(
           activeSecret.code,
           compressed.bytes,
@@ -2153,6 +2345,12 @@ export default function Home() {
         pendingUploadFilesRef.current.delete(id);
         if (viewOnce) {
           URL.revokeObjectURL(instantUrl);
+        }
+        if (
+          prefsRef.current.chatSoundEnabled !== false &&
+          prefsRef.current.sendSoundEnabled !== false
+        ) {
+          playSendPop();
         }
         setOnline(true);
         await commitMessages(
@@ -2193,8 +2391,289 @@ export default function Home() {
     ]
   );
 
+  const handleImagesPicked = useCallback(
+    async (files: File[], caption: string, viewOnce = false, hd = false) => {
+      for (let i = 0; i < files.length; i++) {
+        await handleImagePicked(
+          files[i],
+          i === 0 ? caption : "",
+          viewOnce && files.length === 1,
+          hd
+        );
+      }
+    },
+    [handleImagePicked]
+  );
+
+  const handleVideoPicked = useCallback(
+    async (
+      file: File,
+      caption: string,
+      meta: {
+        durationSec: number;
+        width: number;
+        height: number;
+        isRound?: boolean;
+        viewOnce?: boolean;
+      }
+    ) => {
+      pickingMediaRef.current = false;
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!file || !activeSecret || !activeProfile) return;
+
+      const id = crypto.randomUUID();
+      const mediaId = crypto.randomUUID();
+      if (!meta.viewOnce) {
+        const instantUrl = URL.createObjectURL(file);
+        cacheMediaUrl(mediaId, instantUrl);
+      }
+
+      const createdAt = Date.now();
+      const disappearSec = prefsRef.current.disappearAfterSec || 0;
+      const initialMessage: ChatMessage = {
+        id,
+        text: caption,
+        sender: activeProfile.role,
+        msgType: "video",
+        createdAt,
+        expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
+        status: "sending",
+        replyTo: replyingTo || undefined,
+        media: {
+          mediaId,
+          iv: "",
+          mime: file.type || "video/mp4",
+          width: meta.width || undefined,
+          height: meta.height || undefined,
+          durationSec: meta.durationSec || undefined,
+          sizeBytes: file.size,
+          isRound: meta.isRound || undefined,
+          viewOnce: meta.viewOnce || undefined,
+        },
+      };
+      setReplyingTo(null);
+      setUploadProgressMap((prev) => ({ ...prev, [id]: 4 }));
+      await commitMessages((prev) => [...prev, initialMessage], "immediate");
+      window.requestAnimationFrame(() => scrollToBottom(true));
+
+      try {
+        const plainBytes = new Uint8Array(await file.arrayBuffer());
+        const attachment = await uploadEncryptedVideo(
+          activeSecret.code,
+          plainBytes,
+          file.type || "video/mp4",
+          meta.durationSec,
+          meta.width || undefined,
+          meta.height || undefined,
+          (pct) => {
+            setUploadProgressMap((prev) => ({ ...prev, [id]: pct }));
+          },
+          mediaId,
+          {
+            isRound: meta.isRound,
+            viewOnce: meta.viewOnce,
+          }
+        );
+
+        const readyMessage: ChatMessage = {
+          ...initialMessage,
+          media: attachment,
+        };
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          readyMessage,
+          activeProfile.nickname
+        );
+        void broadcastEncryptedRow(row);
+        await sendEncryptedMessage(
+          activeSecret.code,
+          readyMessage,
+          activeProfile.nickname,
+          row
+        );
+        setUploadProgressMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        if (
+          prefsRef.current.chatSoundEnabled !== false &&
+          prefsRef.current.sendSoundEnabled !== false
+        ) {
+          playSendPop();
+        }
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? {
+                    ...m,
+                    media: attachment,
+                    status: m.status === "sending" ? "sent" : m.status,
+                  }
+                : m
+            ),
+          "immediate"
+        );
+      } catch (err) {
+        setUploadProgressMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+          "immediate"
+        );
+        showTempNotice(
+          err instanceof Error ? err.message : "Could not send video.",
+          3800
+        );
+      }
+    },
+    [
+      broadcastEncryptedRow,
+      cacheMediaUrl,
+      commitMessages,
+      replyingTo,
+      scrollToBottom,
+      showTempNotice,
+    ]
+  );
+
+  const handleSaveVideo = useCallback(
+    (url: string, attachment: MediaAttachment) => {
+      const a = document.createElement("a");
+      a.href = url;
+      const ext = attachment.mime?.includes("webm") ? "webm" : "mp4";
+      a.download = `little-space-video-${Date.now()}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showTempNotice("Video saved to device", 1800);
+    },
+    [showTempNotice]
+  );
+
+  const handleFilePicked = useCallback(
+    async (file: File, caption: string) => {
+      pickingMediaRef.current = false;
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!file || !activeSecret || !activeProfile) return;
+
+      const id = crypto.randomUUID();
+      const mediaId = crypto.randomUUID();
+      const createdAt = Date.now();
+      const disappearSec = prefsRef.current.disappearAfterSec || 0;
+      const initialMessage: ChatMessage = {
+        id,
+        text: caption,
+        sender: activeProfile.role,
+        msgType: "file",
+        createdAt,
+        expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
+        status: "sending",
+        replyTo: replyingTo || undefined,
+        media: {
+          mediaId,
+          iv: "",
+          mime: file.type || "application/octet-stream",
+          fileName: file.name || "shared-file",
+          sizeBytes: file.size,
+        },
+      };
+      setReplyingTo(null);
+      setUploadProgressMap((prev) => ({ ...prev, [id]: 4 }));
+      await commitMessages((prev) => [...prev, initialMessage], "immediate");
+      window.requestAnimationFrame(() => scrollToBottom(true));
+
+      try {
+        const plainBytes = new Uint8Array(await file.arrayBuffer());
+        const attachment = await uploadEncryptedFile(
+          activeSecret.code,
+          plainBytes,
+          file.type || "application/octet-stream",
+          file.name || "shared-file",
+          (pct) => {
+            setUploadProgressMap((prev) => ({ ...prev, [id]: pct }));
+          },
+          mediaId
+        );
+
+        const readyMessage: ChatMessage = {
+          ...initialMessage,
+          media: attachment,
+        };
+        const row = await buildEncryptedMessageRow(
+          activeSecret.code,
+          readyMessage,
+          activeProfile.nickname
+        );
+        void broadcastEncryptedRow(row);
+        await sendEncryptedMessage(
+          activeSecret.code,
+          readyMessage,
+          activeProfile.nickname,
+          row
+        );
+        setUploadProgressMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        if (
+          prefsRef.current.chatSoundEnabled !== false &&
+          prefsRef.current.sendSoundEnabled !== false
+        ) {
+          playSendPop();
+        }
+        setOnline(true);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? {
+                    ...m,
+                    media: attachment,
+                    status: m.status === "sending" ? "sent" : m.status,
+                  }
+                : m
+            ),
+          "immediate"
+        );
+      } catch (err) {
+        setUploadProgressMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+          "immediate"
+        );
+        showTempNotice(
+          err instanceof Error ? err.message : "Could not send file.",
+          3800
+        );
+      }
+    },
+    [broadcastEncryptedRow, commitMessages, replyingTo, scrollToBottom, showTempNotice]
+  );
+
   const handleAudioRecorded = useCallback(
-    async (bytes: Uint8Array, mime: string, durationSec: number) => {
+    async (
+      bytes: Uint8Array,
+      mime: string,
+      durationSec: number,
+      viewOnce?: boolean
+    ) => {
       const activeSecret = secretRef.current;
       const activeProfile = profileRef.current;
       if (!activeSecret || !activeProfile) return;
@@ -2205,7 +2684,8 @@ export default function Home() {
           activeSecret.code,
           bytes,
           mime,
-          durationSec
+          durationSec,
+          viewOnce
         );
         const id = crypto.randomUUID();
         const createdAt = Date.now();
@@ -2320,20 +2800,22 @@ export default function Home() {
   );
 
   const sendThinkingOfYou = useCallback(
-    async (gesture: "thinking" | "hug" | "kiss" = "thinking") => {
+    async (
+      gesture: "thinking" | "hug" | "kiss" | "miss" | "proud" | "love" = "thinking"
+    ) => {
       const activeSecret = secretRef.current;
       const activeProfile = profileRef.current;
       if (!activeSecret || !activeProfile) return;
       const sentAt = Date.now();
+      setHeaderMenuOpen(false);
+      setShowLoveInMenu(false);
+      setProfileLoveOpen(false);
       triggerHeartShower();
-      showTempNotice(
-        gesture === "hug"
-          ? "Sent a warm hug"
-          : gesture === "kiss"
-          ? "Sent a quick kiss"
-          : "Sent a warm thought",
-        2000
-      );
+      if (prefsRef.current.hapticsEnabled !== false) {
+        triggerHaptic(14);
+      }
+      const found = LOVE_GESTURES.find((g) => g.id === gesture);
+      showTempNotice(found ? found.sentNotice : "Sent a warm thought", 2000);
       void broadcastEvent("heart-pulse", { sentAt, gesture });
       void sendHeartPulse(
         activeSecret.code,
@@ -2376,9 +2858,13 @@ export default function Home() {
     (message: ChatMessage) => {
       const currentPinned = romanticMetaRef.current.pinnedMessageId;
       const preview =
-        message.text?.trim().slice(0, 120) ||
+        (message.text?.trim()
+          ? formatStickerPreview(message.text.trim()).slice(0, 120)
+          : "") ||
         (message.msgType === "image"
           ? "Shared photo"
+          : message.msgType === "video"
+          ? "Shared video"
           : message.msgType === "audio"
           ? "Voice note"
           : "Moment");
@@ -2417,10 +2903,13 @@ export default function Home() {
         (prev) => prev.filter((m) => m.id !== message.id),
         "immediate"
       );
-      if (message.media?.mediaId) {
-        void removeEncryptedMediaLocal(message.media.mediaId).catch(
-          () => undefined
-        );
+      if (message.media) {
+        const ids = message.media.chunkIds?.length
+          ? message.media.chunkIds
+          : [message.media.mediaId];
+        ids.forEach((cid) => {
+          void removeEncryptedMediaLocal(cid).catch(() => undefined);
+        });
       }
       void broadcastEvent("msg-delete", { id: message.id });
 
@@ -2430,6 +2919,9 @@ export default function Home() {
           message.id,
           message.media?.mediaId
         );
+        if (message.media?.chunkIds?.length) {
+          void deleteAttachmentMediaOnServer(activeSecret.code, message.media);
+        }
         void sendDeleteEvent(
           activeSecret.code,
           message.id,
@@ -2547,6 +3039,44 @@ export default function Home() {
       }
     },
     [broadcastEvent, commitMessages, showTempNotice]
+  );
+
+  const markViewOnceConsumed = useCallback(
+    async (message: ChatMessage) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (
+        !activeSecret ||
+        !activeProfile ||
+        !message.media?.viewOnce ||
+        message.viewedOnceAt
+      ) {
+        return;
+      }
+      const viewedAt = Date.now();
+      await commitMessages(
+        (prev) =>
+          prev.map((m) =>
+            m.id === message.id ? { ...m, viewedOnceAt: viewedAt } : m
+          ),
+        "immediate"
+      );
+      mediaUrlCacheRef.current.delete(message.media.mediaId);
+      void removeEncryptedMediaLocal(message.media.mediaId).catch(
+        () => undefined
+      );
+      void broadcastEvent("msg-view-once", {
+        targetId: message.id,
+        viewedAt,
+      });
+      void sendViewOnceOpenedEvent(
+        activeSecret.code,
+        message.id,
+        activeProfile.role,
+        viewedAt
+      ).catch(() => undefined);
+    },
+    [broadcastEvent, commitMessages]
   );
 
   const closeViewOncePreview = useCallback(() => {
@@ -2909,11 +3439,89 @@ export default function Home() {
     saveRoomPrefs(profile.roomFingerprint, nextPrefs);
   }
 
-  function selectChatWallpaper(wallpaper: "as-doodle" | "none") {
+  function selectChatWallpaper(wallpaper: ChatWallpaperPreset) {
     if (!profile) return;
+    if (wallpaper === "custom" && !customWallpaperUrl) {
+      pickingMediaRef.current = true;
+      wallpaperFileInputRef.current?.click();
+      return;
+    }
     const nextPrefs = { ...prefs, chatWallpaper: wallpaper };
     setPrefs(nextPrefs);
     saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+  }
+
+  async function handleCustomWallpaperPick(file: File | null) {
+    pickingMediaRef.current = false;
+    if (!file || !profile) return;
+    try {
+      const compressed = await compressImageForEncryption(file, 1080, 0.78);
+      const blob = new Blob([compressed.bytes as BlobPart], {
+        type: compressed.mime || "image/jpeg",
+      });
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read image"));
+        reader.readAsDataURL(blob);
+      });
+      if (!dataUrl.startsWith("data:image/")) {
+        showTempNotice("Could not load that image.", 2000);
+        return;
+      }
+      const saved = saveCustomWallpaper(profile.roomFingerprint, dataUrl);
+      if (!saved) {
+        showTempNotice("Photo is too large for local storage.", 2400);
+        return;
+      }
+      setCustomWallpaperUrl(dataUrl);
+      const nextPrefs: RoomPrefs = {
+        ...prefs,
+        chatWallpaper: "custom",
+        customWallpaperOpacity: prefs.customWallpaperOpacity ?? 0.45,
+        customWallpaperBlur: prefs.customWallpaperBlur ?? 0,
+      };
+      setPrefs(nextPrefs);
+      saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+      showTempNotice("Wallpaper updated", 1500);
+    } catch {
+      showTempNotice("Could not set wallpaper photo.", 2000);
+    }
+  }
+
+  async function handleAvatarPick(file: File | null) {
+    pickingMediaRef.current = false;
+    if (!file || !profile) return;
+    try {
+      const dataUrl = await compressAvatarDataUrl(file);
+      if (!dataUrl.startsWith("data:image/")) {
+        showTempNotice("Could not load that image.", 2000);
+        return;
+      }
+      const role = profile.role;
+      updateRomanticMeta((prev) => ({
+        ...prev,
+        avatars: {
+          ...(prev.avatars || {}),
+          [role]: dataUrl,
+        },
+      }));
+      showTempNotice("Profile photo updated", 1500);
+    } catch {
+      showTempNotice("Could not update profile photo.", 2000);
+    }
+  }
+
+  function handleRemoveCustomWallpaper() {
+    if (!profile) return;
+    removeCustomWallpaper(profile.roomFingerprint);
+    setCustomWallpaperUrl(null);
+    if (prefs.chatWallpaper === "custom") {
+      const nextPrefs: RoomPrefs = { ...prefs, chatWallpaper: "as-doodle" };
+      setPrefs(nextPrefs);
+      saveRoomPrefs(profile.roomFingerprint, nextPrefs);
+    }
+    showTempNotice("Wallpaper photo removed", 1500);
   }
 
   function selectDisappearTimer(seconds: number) {
@@ -3138,20 +3746,16 @@ export default function Home() {
     }
   }
 
-  const sharedPhotosCount = useMemo(
+  const sharedMediaCount = useMemo(
     () =>
       messages.filter(
-        (m) => m.msgType === "image" && Boolean(m.media) && !m.media?.viewOnce
+        (m) =>
+          (m.msgType === "image" || m.msgType === "video") &&
+          Boolean(m.media) &&
+          !m.media?.viewOnce
       ).length,
     [messages]
   );
-
-  const readyCapsulesCount = useMemo(() => {
-    const now = Date.now();
-    return (romanticMeta.capsuleNotes || []).filter(
-      (c) => c.sender !== profile?.role && c.unlockAt <= now
-    ).length;
-  }, [profile?.role, romanticMeta.capsuleNotes]);
 
   const chatTheme = useMemo(
     () => getChatTheme(prefs.chatTheme),
@@ -3159,18 +3763,7 @@ export default function Home() {
   );
   const isUnlockedWorkspace =
     Boolean(secret && profile) &&
-    (screen === "chat" ||
-      screen === "memories" ||
-      screen === "gallery" ||
-      screen === "our-space" ||
-      screen === "settings");
-  const activeSection: AppSection =
-    screen === "memories" ||
-    screen === "gallery" ||
-    screen === "our-space" ||
-    screen === "settings"
-      ? screen
-      : "chat";
+    (screen === "chat" || screen === "profile" || screen === "settings");
   const shell = isUnlockedWorkspace
     ? `${dark ? chatTheme.darkBg : chatTheme.lightBg} ${
         dark ? "text-[#f0ebe2]" : "text-[#24211b]"
@@ -3192,9 +3785,15 @@ export default function Home() {
 
   const partnerDisplay =
     prefs.partnerNickname?.trim() || partnerName || "Our little space";
+  const partnerRole: "A" | "B" = profile?.role === "A" ? "B" : "A";
+  const myAvatar = profile ? romanticMeta.avatars?.[profile.role] || null : null;
+  const partnerAvatar = romanticMeta.avatars?.[partnerRole] || null;
+  const partnerBio = romanticMeta.bios?.[partnerRole] || "";
+  const myBioSynced = profile ? romanticMeta.bios?.[profile.role] || "" : "";
+  const disappearBadge = formatDisappearBadge(prefs.disappearAfterSec);
   const isFixedViewport = isUnlockedWorkspace || screen === "fake-ai";
   const containerMaxWidth = isUnlockedWorkspace
-    ? "max-w-[1380px]"
+    ? "max-w-[920px]"
     : screen === "home"
     ? "max-w-[1060px]"
     : screen === "decoy-notes"
@@ -3430,6 +4029,102 @@ export default function Home() {
         {settingsTab === "themes" && (
           <div className="space-y-3.5">
             <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="text-sm font-semibold">Your profile</p>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Your photo and bio sync privately with your partner.
+              </p>
+              <input
+                ref={avatarFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  e.target.value = "";
+                  void handleAvatarPick(f);
+                }}
+              />
+              <div className="mt-3 flex items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    pickingMediaRef.current = true;
+                    avatarFileInputRef.current?.click();
+                  }}
+                  aria-label="Choose profile photo"
+                  className={`relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full ring-2 transition active:scale-95 ${
+                    dark ? "ring-white/15" : "ring-black/10"
+                  } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
+                >
+                  {myAvatar ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={myAvatar}
+                      alt="Your profile photo"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Heart size={22} />
+                  )}
+                </button>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pickingMediaRef.current = true;
+                        avatarFileInputRef.current?.click();
+                      }}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                        dark
+                          ? "border-[#3f403a] bg-white/[0.06] hover:bg-white/12"
+                          : "border-[#dfd7c9] bg-[#f5f0e7] hover:bg-[#ebe3d4]"
+                      }`}
+                    >
+                      {myAvatar ? "Change photo" : "Add photo"}
+                    </button>
+                    {myAvatar && profile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const role = profile.role;
+                          updateRomanticMeta((prev) => {
+                            const nextAvatars = { ...(prev.avatars || {}) };
+                            delete nextAvatars[role];
+                            return { ...prev, avatars: nextAvatars };
+                          });
+                          showTempNotice("Profile photo removed", 1500);
+                        }}
+                        className="rounded-xl px-2.5 py-1.5 text-xs font-medium text-red-500 transition hover:bg-red-500/10"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={myBioSynced}
+                    onChange={(e) => {
+                      if (!profile) return;
+                      const role = profile.role;
+                      const val = e.target.value;
+                      updateRomanticMeta((prev) => ({
+                        ...prev,
+                        bios: {
+                          ...(prev.bios || {}),
+                          [role]: val,
+                        },
+                      }));
+                    }}
+                    placeholder="Short bio shown on your profile…"
+                    className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
               <p className="text-sm font-semibold">Custom nickname</p>
               <p className={`mt-1 text-xs ${muted}`}>
                 Personalize how your partner appears across this device.
@@ -3452,7 +4147,7 @@ export default function Home() {
                 </div>
                 <div>
                   <label className={`mb-1 block text-[11px] font-medium ${muted}`}>
-                    Personal bio note
+                    Private note (this device only)
                   </label>
                   <input
                     type="text"
@@ -3469,18 +4164,139 @@ export default function Home() {
             </div>
 
             <div className={`rounded-3xl border p-4 ${panel}`}>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-semibold">Notification sound</p>
+                  <p className="text-sm font-semibold">Chat sound</p>
                   <p className={`mt-0.5 text-xs ${muted}`}>
-                    Gentle synthesized tone played when new notes arrive.
+                    Gentle tones for messages, gestures, and calls.
                   </p>
                 </div>
-                {(prefs.notificationSound || "chime") === "none" ? (
-                  <VolumeX size={16} className={muted} />
-                ) : (
-                  <Volume2 size={16} className={chatTheme.accentText} />
+                {renderToggleSwitch(
+                  prefs.chatSoundEnabled !== false,
+                  () => {
+                    const next = prefs.chatSoundEnabled === false;
+                    updatePushDisguise({ chatSoundEnabled: next });
+                    if (next) {
+                      playGentleSound(
+                        prefs.notificationSound === "none"
+                          ? "chime"
+                          : prefs.notificationSound || "chime"
+                      );
+                    }
+                  },
+                  "Toggle chat sound"
                 )}
+              </div>
+
+              {prefs.chatSoundEnabled !== false && (
+                <div className="mt-3.5 space-y-3">
+                  <div
+                    className={`grid grid-cols-4 gap-1 rounded-xl p-1 ${
+                      dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+                    }`}
+                  >
+                    {(
+                      [
+                        { id: "chime", label: "Chime" },
+                        { id: "bell", label: "Bell" },
+                        { id: "pop", label: "Pop" },
+                        { id: "droplet", label: "Drop" },
+                      ] as Array<{ id: NotificationSoundPreset; label: string }>
+                    ).map((s) => {
+                      const active =
+                        (prefs.notificationSound === "none"
+                          ? "chime"
+                          : prefs.notificationSound || "chime") === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            updatePushDisguise({
+                              notificationSound: s.id,
+                              chatSoundEnabled: true,
+                            });
+                            playGentleSound(s.id);
+                          }}
+                          className={`whitespace-nowrap rounded-lg px-2 py-2 text-xs font-medium transition ${
+                            active
+                              ? dark
+                                ? "bg-[#31322d] text-white shadow-sm"
+                                : "bg-white text-[#24211b] shadow-sm"
+                              : muted
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <div>
+                      <p className="text-xs font-medium">Send pop sound</p>
+                      <p className={`text-[11px] ${muted}`}>
+                        Soft click when your message sends
+                      </p>
+                    </div>
+                    {renderToggleSwitch(
+                      prefs.sendSoundEnabled !== false,
+                      () =>
+                        updatePushDisguise({
+                          sendSoundEnabled: prefs.sendSoundEnabled === false,
+                        }),
+                      "Toggle send sound"
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div
+                className={`mt-3 flex items-center justify-between gap-3 border-t pt-3 ${
+                  dark ? "border-white/10" : "border-black/10"
+                }`}
+              >
+                <div>
+                  <p className="text-xs font-medium">Haptic feedback</p>
+                  <p className={`text-[11px] ${muted}`}>
+                    Subtle vibration on supported phones
+                  </p>
+                </div>
+                {renderToggleSwitch(
+                  prefs.hapticsEnabled !== false,
+                  () =>
+                    updatePushDisguise({
+                      hapticsEnabled: prefs.hapticsEnabled === false,
+                    }),
+                  "Toggle haptics"
+                )}
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">Appearance</p>
+                  <p className={`mt-0.5 text-xs ${muted}`}>
+                    Switch light or dark mode and text size.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !dark;
+                    setDark(next);
+                    saveThemeDark(next);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    dark
+                      ? "border-white/15 bg-white/10 text-white"
+                      : "border-black/10 bg-[#f4eee4] text-[#24211b]"
+                  }`}
+                >
+                  {dark ? <Sun size={14} /> : <Moon size={14} />}
+                  <span>{dark ? "Dark" : "Light"}</span>
+                </button>
               </div>
               <div
                 className={`mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 ${
@@ -3489,21 +4305,18 @@ export default function Home() {
               >
                 {(
                   [
-                    { id: "chime", label: "Soft chime" },
-                    { id: "bell", label: "Warm bell" },
-                    { id: "none", label: "Silent" },
-                  ] as Array<{ id: NotificationSoundPreset; label: string }>
-                ).map((s) => {
-                  const active = (prefs.notificationSound || "chime") === s.id;
+                    { id: "compact", label: "Compact" },
+                    { id: "normal", label: "Default" },
+                    { id: "cozy", label: "Cozy" },
+                  ] as Array<{ id: ChatFontSize; label: string }>
+                ).map((fs) => {
+                  const active = (prefs.fontSize || "normal") === fs.id;
                   return (
                     <button
-                      key={s.id}
+                      key={fs.id}
                       type="button"
-                      onClick={() => {
-                        updatePushDisguise({ notificationSound: s.id });
-                        playGentleSound(s.id);
-                      }}
-                      className={`whitespace-nowrap rounded-lg px-2 py-2 text-xs font-medium transition ${
+                      onClick={() => updatePushDisguise({ fontSize: fs.id })}
+                      className={`rounded-lg px-2 py-1.5 text-xs font-medium transition ${
                         active
                           ? dark
                             ? "bg-[#31322d] text-white shadow-sm"
@@ -3511,7 +4324,7 @@ export default function Home() {
                           : muted
                       }`}
                     >
-                      {s.label}
+                      {fs.label}
                     </button>
                   );
                 })}
@@ -3521,7 +4334,13 @@ export default function Home() {
             <div
               className={`relative space-y-2.5 overflow-hidden rounded-3xl border p-4 ${panel}`}
             >
-              {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
+              <ChatWallpaper
+                dark={dark}
+                variant={prefs.chatWallpaper}
+                customUrl={customWallpaperUrl}
+                customOpacity={prefs.customWallpaperOpacity ?? 0.45}
+                customBlur={prefs.customWallpaperBlur ?? 0}
+              />
               <div className="relative z-10 space-y-2">
                 <p className={`text-[11px] font-medium ${muted}`}>
                   Live preview
@@ -3551,18 +4370,29 @@ export default function Home() {
 
             <div className={`rounded-3xl border p-4 ${panel}`}>
               <p className="text-sm font-semibold">Chat wallpaper</p>
-              <p className={`mt-1 text-xs ${muted}`}>
-                Subtle repeating doodle background inside chat.
-              </p>
+              <input
+                ref={wallpaperFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  e.target.value = "";
+                  void handleCustomWallpaperPick(file);
+                }}
+              />
               <div
-                className={`mt-3 grid grid-cols-2 gap-1 rounded-xl p-1 ${
+                className={`mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 sm:grid-cols-5 ${
                   dark ? "bg-[#171816]" : "bg-[#f1ece3]"
                 }`}
               >
                 {(
                   [
-                    { id: "as-doodle", label: "A & S doodle" },
-                    { id: "none", label: "Plain paper" },
+                    { id: "as-doodle", label: "Doodle" },
+                    { id: "dots", label: "Dots" },
+                    { id: "glow", label: "Glow" },
+                    { id: "none", label: "Plain" },
+                    { id: "custom", label: "Photo" },
                   ] as const
                 ).map((w) => {
                   const active = (prefs.chatWallpaper || "as-doodle") === w.id;
@@ -3572,7 +4402,7 @@ export default function Home() {
                       type="button"
                       onClick={() => selectChatWallpaper(w.id)}
                       aria-pressed={active}
-                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
+                      className={`rounded-lg px-2 py-2 text-xs font-medium transition ${
                         active
                           ? dark
                             ? "bg-[#31322d] text-white shadow-sm"
@@ -3585,6 +4415,82 @@ export default function Home() {
                   );
                 })}
               </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    pickingMediaRef.current = true;
+                    wallpaperFileInputRef.current?.click();
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] ${
+                    dark
+                      ? "border-[#3c3d37] bg-white/5 hover:bg-white/10"
+                      : "border-[#dfd6c8] bg-[#f7f2ea] hover:bg-[#efe8dc]"
+                  }`}
+                >
+                  <ImageIcon size={13} />
+                  <span>{customWallpaperUrl ? "Change photo" : "Choose photo"}</span>
+                </button>
+                {customWallpaperUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveCustomWallpaper}
+                    className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-red-500 transition hover:bg-red-500/10"
+                  >
+                    <Trash2 size={12} />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+
+              {customWallpaperUrl && prefs.chatWallpaper === "custom" && (
+                <div className="mt-3 space-y-2.5 pt-1">
+                  <label className="block">
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <span className={muted}>Photo brightness</span>
+                      <span className="font-medium tabular-nums">
+                        {Math.round((prefs.customWallpaperOpacity ?? 0.45) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={15}
+                      max={90}
+                      step={5}
+                      value={Math.round((prefs.customWallpaperOpacity ?? 0.45) * 100)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) / 100;
+                        updatePushDisguise({ customWallpaperOpacity: val });
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-stone-600 dark:accent-stone-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <span className={muted}>Soft blur</span>
+                      <span className="font-medium tabular-nums">
+                        {prefs.customWallpaperBlur ?? 0}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      step={1}
+                      value={prefs.customWallpaperBlur ?? 0}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updatePushDisguise({ customWallpaperBlur: val });
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-stone-600 dark:accent-stone-300"
+                    />
+                  </label>
+                </div>
+              )}
+              <p className={`mt-2 text-[11px] ${muted}`}>
+                Wallpaper photo stays privately on this device only.
+              </p>
             </div>
 
             <div className={`rounded-3xl border p-4 ${panel}`}>
@@ -3594,9 +4500,6 @@ export default function Home() {
                   {chatTheme.name}
                 </span>
               </div>
-              <p className={`mt-1 text-xs ${muted}`}>
-                Applies only inside the private chat.
-              </p>
               <div className="mt-3 grid grid-cols-2 gap-2">
                 {CHAT_THEMES.map((t) => {
                   const selected = chatTheme.id === t.id;
@@ -3624,6 +4527,44 @@ export default function Home() {
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="text-sm font-semibold">Together since</p>
+              <p className={`mt-0.5 text-xs ${muted}`}>
+                Optional — displays your day count quietly in the header.
+              </p>
+              <input
+                type="date"
+                value={romanticMeta.togetherSince || ""}
+                onChange={(e) =>
+                  updateRomanticMeta((prev) => ({
+                    ...prev,
+                    togetherSince: e.target.value,
+                    updatedAt: Date.now(),
+                  }))
+                }
+                className={`mt-2.5 w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+              />
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">Enter sends message</p>
+                  <p className={`mt-0.5 text-xs ${muted}`}>
+                    Off by default — Enter starts a new line. Ctrl/Cmd + Enter still sends.
+                  </p>
+                </div>
+                {renderToggleSwitch(
+                  Boolean(prefs.enterToSend),
+                  () =>
+                    updatePushDisguise({
+                      enterToSend: !prefs.enterToSend,
+                    }),
+                  "Toggle Enter sends message"
+                )}
               </div>
             </div>
           </div>
@@ -3773,6 +4714,23 @@ export default function Home() {
                 )}
               </div>
             </div>
+
+            <PermissionsCard
+              dark={dark}
+              panelClass={panel}
+              mutedClass={muted}
+              accentBg={chatTheme.accentBg}
+              onNotificationsGranted={() => {
+                setNotifPermission("granted");
+              }}
+              onStatusNotice={(msg) => showTempNotice(msg, 2600)}
+              onPickerStart={() => {
+                pickingMediaRef.current = true;
+              }}
+              onPickerEnd={() => {
+                pickingMediaRef.current = false;
+              }}
+            />
 
             <div className={`rounded-3xl border p-4 ${panel}`}>
               <p className="flex items-center gap-1.5 text-sm font-semibold">
@@ -4033,11 +4991,20 @@ export default function Home() {
           code={secret.code}
           myRole={profile.role}
           partnerLabel={partnerDisplay}
+          partnerAvatar={partnerAvatar}
           mode={activeCall.mode}
           callType={activeCall.callType}
           callId={activeCall.callId}
+          soundEnabled={prefs.chatSoundEnabled !== false}
           initialOffer={activeCall.initialOffer}
           incomingSignals={callSignals}
+          incomingReaction={callReactionState}
+          onSendReaction={(emoji) => {
+            void broadcastEvent("heart-pulse", {
+              sentAt: Date.now(),
+              callReaction: emoji,
+            });
+          }}
           onBroadcastSignal={(signalType, data) => {
             void broadcastEvent("call-signal", {
               id: `rt-${Date.now()}-${Math.random()}`,
@@ -4476,623 +5443,991 @@ export default function Home() {
           </section>
         )}
 
-        {/* Unlocked Private Sanctuary Shell — Desktop Side Rail + Active View + Mobile Bottom Nav */}
+        {/* Full-Height Private Chat Workspace — No Bottom Tab Bar */}
         {isUnlockedWorkspace && secret && profile && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
-              <DesktopSideNav
-                active={activeSection}
-                onSelect={(s) => setScreen(s)}
-                onLock={() => void lockSpace()}
-                onToggleDark={() => {
-                  const next = !dark;
-                  setDark(next);
-                  saveThemeDark(next);
-                }}
-                dark={dark}
-                theme={chatTheme}
-                panelClass={panel}
-                mutedClass={muted}
-                partnerDisplay={partnerDisplay}
-                partnerOnline={partnerOnline}
-                daysTogether={daysTogether}
-                unreadCount={unreadCount}
-                photoCount={sharedPhotosCount}
-                readyCapsulesCount={readyCapsulesCount}
-              />
-
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {activeSection === "chat" && (
-                  <section className="flex min-h-0 flex-1 gap-3.5 overflow-hidden">
-                    {/* Primary Conversation Column */}
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {screen === "chat" && (
+              <section className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+                {/* Primary Full-Height Conversation */}
+                <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                  {/* Slim Floating Chat Header */}
+                  <div
+                    className={`relative z-30 mb-1.5 flex shrink-0 items-center justify-between gap-1.5 rounded-[20px] border px-2.5 py-1.5 shadow-sm backdrop-blur-xl ${panel}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setShowLoveInMenu(false);
+                        setProfileTab("media");
+                        setProfileLoveOpen(false);
+                        setScreen("profile");
+                      }}
+                      aria-label="Open profile and shared media"
+                      title="Open profile"
+                      className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl px-1.5 py-1 text-left transition-colors ${
+                        dark ? "hover:bg-white/5" : "hover:bg-black/[0.03]"
+                      }`}
+                    >
                       <div
-                        className={`mb-2.5 flex shrink-0 items-center justify-between gap-2 rounded-[22px] border px-3 py-2 shadow-sm backdrop-blur-xl transition ${panel}`}
+                        className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full shadow-sm ring-2 ${
+                          dark ? "ring-white/10" : "ring-white"
+                        } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setScreen("our-space")}
-                          aria-label="Open Our Space"
-                          className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-1.5 py-1 text-left transition-colors ${
-                            dark ? "hover:bg-white/5" : "hover:bg-black/[0.03]"
-                          }`}
-                        >
-                          <div
-                            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm ring-2 ${
-                              dark ? "ring-white/10" : "ring-white"
-                            } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
-                          >
-                            <Heart size={17} />
-                            {partnerOnline && (
-                              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <p className="truncate font-display text-[15px] font-medium tracking-tight">
-                                {partnerDisplay}
-                              </p>
-                              {unreadCount > 0 && (
-                                <span
-                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums text-white ${chatTheme.accentBg}`}
-                                >
-                                  {unreadCount}
-                                </span>
-                              )}
-                            </div>
-                            <p className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${muted}`}>
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  partnerTyping
-                                    ? "animate-pulse bg-emerald-500"
-                                    : online
-                                    ? "bg-emerald-500"
-                                    : "bg-amber-500"
-                                }`}
-                              />
-                              <span className="truncate tabular-nums">
-                                {partnerTyping
-                                  ? "typing…"
-                                  : partnerOnline
-                                  ? `online${daysTogether ? ` · Day ${daysTogether}` : ""}`
-                                  : online
-                                  ? syncing
-                                    ? "syncing…"
-                                    : daysTogether
-                                    ? `Day ${daysTogether} together`
-                                    : "encrypted"
-                                  : "offline"}
-                              </span>
-                            </p>
-                          </div>
-                        </button>
-
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => void sendThinkingOfYou("thinking")}
-                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-rose-500 transition active:scale-90 ${
-                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
-                            }`}
-                            aria-label="Send thinking of you"
-                            title="Thinking of you"
-                          >
-                            <Heart size={17} className="fill-rose-500/20" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => startCall("audio")}
-                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
-                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
-                            }`}
-                            aria-label="Voice call"
-                            title="Voice call"
-                          >
-                            <Phone size={17} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => startCall("video")}
-                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
-                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
-                            }`}
-                            aria-label="Video call"
-                            title="Video call"
-                          >
-                            <Video size={18} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setChatSearchOpen((v) => !v)}
-                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
-                              chatSearchOpen
-                                ? `${chatTheme.accentText} ${dark ? "bg-white/10" : "bg-black/5"}`
-                                : dark
-                                ? "hover:bg-white/10"
-                                : "hover:bg-black/5"
-                            }`}
-                            aria-label="Search messages"
-                            title="Search messages"
-                          >
-                            <Search size={17} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void lockSpace()}
-                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors lg:hidden ${
-                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
-                            }`}
-                            aria-label="Lock space"
-                            title="Lock space"
-                          >
-                            <LockKeyhole size={16} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {chatSearchOpen && (
-                        <div className="mb-2 shrink-0 lg:hidden">
-                          <SpaceSearchView
-                            messages={messages}
-                            myRole={profile.role}
-                            partnerDisplay={partnerDisplay}
-                            dark={dark}
-                            panelClass={panel}
-                            mutedClass={muted}
-                            onJumpToMessage={(id) => {
-                              setChatSearchOpen(false);
-                              jumpToMessage(id);
-                            }}
+                        {partnerAvatar ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={partnerAvatar}
+                            alt={partnerDisplay}
+                            className="h-full w-full rounded-full object-cover"
                           />
-                        </div>
-                      )}
-
-                      {(romanticMeta.pinnedMessageId ||
-                        romanticMeta.pinnedNote ||
-                        warmBanner) && (
-                        <div className="mb-2 flex shrink-0 flex-col gap-1.5">
-                          {warmBanner && (
-                            <div
-                              role="status"
-                              className={`ls-fade-up flex items-center justify-center gap-1.5 rounded-2xl border px-3.5 py-1.5 text-center text-xs font-medium shadow-sm backdrop-blur-md ${
+                        ) : (
+                          <Heart size={15} />
+                        )}
+                        {partnerOnline && (
+                          <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
+                        )}
+                        {disappearBadge && (
+                          <span
+                            title="Disappearing messages on"
+                            className={`absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full border shadow-sm ${
+                              dark
+                                ? "border-[#222320] bg-amber-500 text-black"
+                                : "border-white bg-amber-500 text-white"
+                            }`}
+                          >
+                            <Timer size={9} strokeWidth={2.5} />
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate font-display text-[15px] font-medium leading-tight tracking-tight">
+                            {partnerDisplay}
+                          </p>
+                          {disappearBadge && (
+                            <span
+                              title="Disappearing messages active"
+                              className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums ${
                                 dark
-                                  ? "border-rose-400/25 bg-rose-950/60 text-rose-200"
-                                  : "border-rose-200 bg-rose-50/90 text-rose-700"
+                                  ? "bg-amber-400/15 text-amber-300"
+                                  : "bg-amber-500/12 text-amber-800"
                               }`}
                             >
-                              <Heart size={12} className="fill-rose-500 text-rose-500" />
-                              <span>{warmBanner}</span>
-                            </div>
+                              <Timer size={9} />
+                              {disappearBadge}
+                            </span>
                           )}
-                          {romanticMeta.pinnedMessageId &&
-                          romanticMeta.pinnedMessagePreview ? (
-                            <div
-                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-1.5 text-[11px] backdrop-blur-md ${panel}`}
+                          {unreadCount > 0 && (
+                            <span
+                              className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white ${chatTheme.accentBg}`}
                             >
+                              {unreadCount}
+                            </span>
+                          )}
+                        </div>
+                        <p className={`mt-0.5 flex items-center gap-1.5 text-[11px] leading-none ${muted}`}>
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              partnerTyping
+                                ? "animate-pulse bg-emerald-500"
+                                : partnerOnline
+                                ? "bg-emerald-500"
+                                : online
+                                ? "bg-stone-400"
+                                : "bg-amber-500"
+                            }`}
+                          />
+                          <span className="truncate tabular-nums">
+                            {partnerTyping
+                              ? "typing…"
+                              : partnerOnline
+                              ? `Online${daysTogether ? ` · Day ${daysTogether}` : ""}`
+                              : partnerLastSeen
+                              ? (void lastSeenTick, formatLastSeen(partnerLastSeen))
+                              : online
+                              ? syncing
+                                ? "syncing…"
+                                : daysTogether
+                                ? `Day ${daysTogether}`
+                                : sharedMediaCount > 0
+                                ? `${sharedMediaCount} media`
+                                : "encrypted"
+                              : "offline"}
+                          </span>
+                        </p>
+                      </div>
+                    </button>
+
+                    {/* Clean Header Actions: Lock + 3-Dots Only */}
+                    <div className="relative flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          setShowLoveInMenu(false);
+                          void lockSpace();
+                        }}
+                        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors active:scale-90 ${
+                          dark
+                            ? "bg-white/[0.06] hover:bg-white/15"
+                            : "bg-black/[0.04] hover:bg-black/10"
+                        }`}
+                        aria-label="Quick lock chat"
+                        title="Quick lock"
+                      >
+                        <LockKeyhole size={16} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderMenuOpen((v) => {
+                            if (v) setShowLoveInMenu(false);
+                            return !v;
+                          });
+                        }}
+                        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors active:scale-90 ${
+                          headerMenuOpen
+                            ? dark
+                              ? "bg-white/15"
+                              : "bg-black/10"
+                            : dark
+                            ? "hover:bg-white/10"
+                            : "hover:bg-black/5"
+                        }`}
+                        aria-label="More options"
+                        aria-expanded={headerMenuOpen}
+                        title="More options"
+                      >
+                        <MoreVertical size={18} />
+                      </button>
+
+                      {headerMenuOpen && (
+                        <>
+                          <div
+                            aria-hidden="true"
+                            onClick={() => {
+                              setHeaderMenuOpen(false);
+                              setShowLoveInMenu(false);
+                            }}
+                            className="fixed inset-0 z-30"
+                          />
+                          <div
+                            className={`ls-menu-pop absolute right-0 top-11 z-40 w-[238px] overflow-hidden rounded-2xl border p-1.5 shadow-xl backdrop-blur-xl ${panel}`}
+                          >
+                            <div className="grid grid-cols-2 gap-1 p-0.5">
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (romanticMeta.pinnedMessageId) {
-                                    jumpToMessage(romanticMeta.pinnedMessageId);
-                                  }
+                                  setHeaderMenuOpen(false);
+                                  setShowLoveInMenu(false);
+                                  startCall("audio");
                                 }}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                                  dark ? "hover:bg-white/10" : "hover:bg-[#f2ece1]"
+                                }`}
                               >
-                                <Pin size={11} className={`shrink-0 ${chatTheme.accentText}`} />
-                                <span className="truncate font-medium">
-                                  {romanticMeta.pinnedMessagePreview}
-                                </span>
+                                <Phone size={17} />
+                                <span>Voice call</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateRomanticMeta(
-                                    (prev) => ({
-                                      ...prev,
-                                      pinnedMessageId: undefined,
-                                      pinnedMessagePreview: undefined,
-                                      updatedAt: Date.now(),
-                                    }),
-                                    "Unpinned"
-                                  )
-                                }
-                                aria-label="Unpin message"
-                                className={`shrink-0 opacity-60 hover:opacity-100 ${muted}`}
-                              >
-                                <X size={13} />
-                              </button>
-                            </div>
-                          ) : romanticMeta.pinnedNote ? (
-                            <button
-                              type="button"
-                              onClick={() => setScreen("our-space")}
-                              className={`flex items-center justify-center gap-1.5 truncate rounded-2xl border px-3.5 py-1.5 text-[11px] italic backdrop-blur-md transition-colors ${panel}`}
-                            >
-                              <Sparkles size={11} className="shrink-0 opacity-65" />
-                              <span className="truncate">{romanticMeta.pinnedNote}</span>
-                            </button>
-                          ) : null}
-                        </div>
-                      )}
-
-                      {/* Scrollable Messages Surface */}
-                      <div
-                        className={`relative min-h-0 flex-1 overflow-hidden rounded-[24px] border px-2.5 pt-2 sm:px-4 sm:pt-3 ${
-                          dark
-                            ? "border-[#343530] bg-black/15"
-                            : "border-[#e4dbce]/80 bg-white/35"
-                        }`}
-                      >
-                        {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
-                        {floatingHearts.length > 0 && (
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
-                          >
-                            {floatingHearts.map((h) => (
-                              <span
-                                key={h.id}
-                                style={{ left: `${h.left}%` }}
-                                className="ls-float-heart absolute bottom-6 text-rose-500"
-                              >
-                                <Heart size={18} className="fill-rose-500" />
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        <div
-                          ref={chatScrollRef}
-                          onScroll={handleChatScroll}
-                          className="ls-scroll relative z-10 h-full overflow-y-auto overscroll-contain pb-4 pr-0.5"
-                          aria-live="polite"
-                        >
-                          {messages.length === 0 && (
-                            <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-4 text-center">
-                              <div
-                                className={`mb-4 flex h-16 w-16 items-center justify-center rounded-[22px] border shadow-sm ${
-                                  dark
-                                    ? "border-[#3a3b35] bg-[#242521] text-[#d5cab6]"
-                                    : "border-[#e3dbce] bg-[#fffdf9] text-[#5a5345]"
+                                onClick={() => {
+                                  setHeaderMenuOpen(false);
+                                  setShowLoveInMenu(false);
+                                  startCall("video");
+                                }}
+                                className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                                  dark ? "hover:bg-white/10" : "hover:bg-[#f2ece1]"
                                 }`}
                               >
-                                <MessageCircle size={24} />
-                              </div>
-                              <h2 className="font-display text-xl font-medium tracking-tight">
-                                Just the two of you.
-                              </h2>
-                              <p className={`mt-1.5 max-w-[280px] text-xs leading-relaxed ${muted}`}>
-                                Every message, photo, and voice note is encrypted end to
-                                end before leaving your device.
-                              </p>
-                              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                                {[
-                                  "How's your day going?",
-                                  "Thinking of you ❤️",
-                                  "Tell me something good",
-                                ].map((starter) => (
+                                <Video size={17} />
+                                <span>Video call</span>
+                              </button>
+                            </div>
+
+                            <div className={`my-1 h-px ${dark ? "bg-white/10" : "bg-black/8"}`} />
+
+                            <button
+                              type="button"
+                              onClick={() => setShowLoveInMenu((v) => !v)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition ${
+                                showLoveInMenu
+                                  ? "bg-rose-500/12 text-rose-500"
+                                  : dark
+                                  ? "hover:bg-white/10"
+                                  : "hover:bg-[#f2ece1]"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2.5">
+                                <Heart size={15} className="fill-rose-500/25 text-rose-500" />
+                                <span>Send love</span>
+                              </span>
+                              <ChevronRight
+                                size={14}
+                                className={`opacity-60 transition-transform ${
+                                  showLoveInMenu ? "rotate-90" : ""
+                                }`}
+                              />
+                            </button>
+
+                            {showLoveInMenu && (
+                              <div className="mt-1 grid grid-cols-2 gap-1 px-0.5 pb-1">
+                                {LOVE_GESTURES.map((g) => (
                                   <button
-                                    key={starter}
+                                    key={g.id}
                                     type="button"
-                                    onClick={() => void sendTextMessage(starter)}
-                                    className={`rounded-2xl border px-3.5 py-2 text-xs font-medium shadow-sm transition hover:-translate-y-0.5 active:scale-95 ${panel}`}
+                                    onClick={() => void sendThinkingOfYou(g.id)}
+                                    className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-[11px] font-medium transition active:scale-95 ${
+                                      dark
+                                        ? "bg-white/[0.04] hover:bg-white/10"
+                                        : "bg-[#f6f1e8] hover:bg-[#ebe3d4]"
+                                    }`}
                                   >
-                                    {starter}
+                                    <span className="text-sm leading-none">{g.emoji}</span>
+                                    <span className="truncate">{g.label}</span>
                                   </button>
                                 ))}
                               </div>
-                            </div>
-                          )}
+                            )}
 
-                          {hasOlderMessages && (
-                            <div className="flex justify-center py-2">
-                              <button
-                                type="button"
-                                onClick={loadOlderMessages}
-                                className={`rounded-xl border px-3.5 py-1.5 text-[11px] font-medium tabular-nums backdrop-blur-md transition ${panel}`}
-                              >
-                                Load older ({messages.length - visibleMessages.length} more)
-                              </button>
-                            </div>
-                          )}
-
-                          {visibleMessages.map((message, idx) => {
-                            const prev = idx > 0 ? visibleMessages[idx - 1] : null;
-                            const next =
-                              idx < visibleMessages.length - 1
-                                ? visibleMessages[idx + 1]
-                                : null;
-                            const showDate =
-                              !prev ||
-                              new Date(prev.createdAt).toDateString() !==
-                                new Date(message.createdAt).toDateString();
-                            const groupedPrev =
-                              Boolean(prev) &&
-                              !showDate &&
-                              prev?.msgType !== "call" &&
-                              message.msgType !== "call" &&
-                              prev?.sender === message.sender &&
-                              message.createdAt - (prev?.createdAt || 0) < 5 * 60_000;
-                            const nextShowDate =
-                              !next ||
-                              new Date(next.createdAt).toDateString() !==
-                                new Date(message.createdAt).toDateString();
-                            const groupedNext =
-                              Boolean(next) &&
-                              !nextShowDate &&
-                              next?.msgType !== "call" &&
-                              message.msgType !== "call" &&
-                              next?.sender === message.sender &&
-                              (next?.createdAt || 0) - message.createdAt < 5 * 60_000;
-
-                            return (
-                              <MessageBubble
-                                key={message.id}
-                                message={message}
-                                showDate={showDate}
-                                groupedPrev={groupedPrev}
-                                groupedNext={groupedNext}
-                                myRole={profile.role}
-                                partnerDisplay={partnerDisplay}
-                                code={secret.code}
-                                dark={dark}
-                                theme={chatTheme}
-                                mutedClass={muted}
-                                menuOpen={openMenuMessageId === message.id}
-                                highlighted={highlightedMessageId === message.id}
-                                isPinned={romanticMeta.pinnedMessageId === message.id}
-                                cachedMediaUrl={
-                                  message.media
-                                    ? mediaUrlCacheRef.current.get(message.media.mediaId)
-                                    : undefined
-                                }
-                                onCacheMediaUrl={cacheMediaUrl}
-                                onPreviewImage={handlePreviewImage}
-                                onOpenViewOnce={openViewOncePhoto}
-                                onSaveImage={handleSaveBubbleImage}
-                                onReply={handleStartReply}
-                                onJumpToMessage={jumpToMessage}
-                                onEdit={handleStartEdit}
-                                onRetry={retryMessage}
-                                onReact={toggleReaction}
-                                onPin={togglePinMessage}
-                                onToggleStar={toggleStarMessage}
-                                onUnsend={unsendMessage}
-                                onToggleMenu={setOpenMenuMessageId}
-                              />
-                            );
-                          })}
-
-                          {partnerTyping && (
-                            <div
-                              className="mt-2 flex items-end justify-start"
-                              aria-label={`${partnerDisplay} is typing`}
-                            >
-                              <div
-                                className={`inline-flex items-center gap-1 rounded-[20px] rounded-bl-md px-4 py-3.5 shadow-sm ${
-                                  dark
-                                    ? chatTheme.partnerBubbleDark
-                                    : chatTheme.partnerBubbleLight
-                                }`}
-                              >
-                                <span
-                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                                  style={{ animationDelay: "0ms" }}
-                                />
-                                <span
-                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                                  style={{ animationDelay: "160ms" }}
-                                />
-                                <span
-                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                                  style={{ animationDelay: "320ms" }}
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {(unreadCount > 0 || showScrollBottom) && (
-                          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
                             <button
                               type="button"
-                              onClick={() => scrollToBottom(true)}
-                              aria-label={
-                                unreadCount > 0
-                                  ? "Jump to new messages"
-                                  : "Scroll to latest"
-                              }
-                              className={`pointer-events-auto flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-xl transition active:scale-95 ${
-                                unreadCount > 0
-                                  ? `text-white ${chatTheme.accentBg}`
-                                  : dark
-                                  ? "border border-[#3f403a] bg-[#222320]/90 text-[#eee9df]"
-                                  : "border border-[#dfd7c9] bg-white/95 text-[#24211b]"
+                              onClick={() => {
+                                const next = prefs.chatSoundEnabled === false;
+                                updatePushDisguise({ chatSoundEnabled: next });
+                                showTempNotice(
+                                  next ? "Chat sound ON" : "Chat sound muted",
+                                  1400
+                                );
+                                if (next) {
+                                  playGentleSound(
+                                    prefs.notificationSound === "none"
+                                      ? "chime"
+                                      : prefs.notificationSound || "chime"
+                                  );
+                                }
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition ${
+                                dark ? "hover:bg-white/10" : "hover:bg-[#f2ece1]"
                               }`}
                             >
-                              <ArrowDown size={13} />
-                              <span className="tabular-nums">
-                                {unreadCount > 0
-                                  ? `${unreadCount} new`
-                                  : "Latest"}
+                              <span className="flex items-center gap-2.5">
+                                {prefs.chatSoundEnabled === false ? (
+                                  <VolumeX size={15} className={muted} />
+                                ) : (
+                                  <Volume2 size={15} />
+                                )}
+                                <span>Chat sound</span>
                               </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  prefs.chatSoundEnabled === false
+                                    ? dark
+                                      ? "bg-white/10 text-[#a49f94]"
+                                      : "bg-black/[0.06] text-[#7d7567]"
+                                    : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                }`}
+                              >
+                                {prefs.chatSoundEnabled === false ? "Off" : "On"}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHeaderMenuOpen(false);
+                                setShowLoveInMenu(false);
+                                setProfileTab("search");
+                                setScreen("profile");
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition ${
+                                dark ? "hover:bg-white/10" : "hover:bg-[#f2ece1]"
+                              }`}
+                            >
+                              <Search size={15} />
+                              <span>Search & starred</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHeaderMenuOpen(false);
+                                setShowLoveInMenu(false);
+                                setScreen("settings");
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition ${
+                                dark ? "hover:bg-white/10" : "hover:bg-[#f2ece1]"
+                              }`}
+                            >
+                              <Settings2 size={15} />
+                              <span>Settings</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {(romanticMeta.pinnedMessageId || warmBanner) && (
+                    <div className="mb-1.5 flex shrink-0 flex-col gap-1">
+                      {warmBanner && (
+                        <div
+                          role="status"
+                          className={`ls-fade-up flex items-center justify-center gap-1.5 rounded-2xl border px-3 py-1.5 text-center text-xs font-medium shadow-sm backdrop-blur-md ${
+                            dark
+                              ? "border-rose-400/25 bg-rose-950/60 text-rose-200"
+                              : "border-rose-200 bg-rose-50/90 text-rose-700"
+                          }`}
+                        >
+                          <Heart size={12} className="fill-rose-500 text-rose-500" />
+                          <span>{warmBanner}</span>
+                        </div>
+                      )}
+                      {romanticMeta.pinnedMessageId &&
+                        romanticMeta.pinnedMessagePreview && (
+                          <div
+                            className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-1 text-[11px] backdrop-blur-md ${panel}`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (romanticMeta.pinnedMessageId) {
+                                  jumpToMessage(romanticMeta.pinnedMessageId);
+                                }
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            >
+                              <Pin size={11} className={`shrink-0 ${chatTheme.accentText}`} />
+                              <span className="truncate font-medium">
+                                {romanticMeta.pinnedMessagePreview}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateRomanticMeta(
+                                  (prev) => ({
+                                    ...prev,
+                                    pinnedMessageId: undefined,
+                                    pinnedMessagePreview: undefined,
+                                    updatedAt: Date.now(),
+                                  }),
+                                  "Unpinned"
+                                )
+                              }
+                              aria-label="Unpin message"
+                              className={`shrink-0 opacity-60 hover:opacity-100 ${muted}`}
+                            >
+                              <X size={13} />
                             </button>
                           </div>
                         )}
-                      </div>
+                    </div>
+                  )}
 
-                      {notice && (
-                        <p className={`mt-1 shrink-0 text-center text-xs ${muted}`}>
-                          {notice}
-                        </p>
+                  {/* Full-Height Scrollable Messages Surface */}
+                  <div
+                    onClick={() => {
+                      if (headerMenuOpen) {
+                        setHeaderMenuOpen(false);
+                        setShowLoveInMenu(false);
+                      }
+                    }}
+                    className={`relative min-h-0 flex-1 overflow-hidden rounded-[22px] border px-2.5 pt-2 sm:px-4 sm:pt-3 ${
+                      dark
+                        ? "border-[#343530] bg-black/15"
+                        : "border-[#e4dbce]/80 bg-white/35"
+                    }`}
+                  >
+                    <ChatWallpaper
+                      dark={dark}
+                      variant={prefs.chatWallpaper}
+                      customUrl={customWallpaperUrl}
+                      customOpacity={prefs.customWallpaperOpacity ?? 0.45}
+                      customBlur={prefs.customWallpaperBlur ?? 0}
+                    />
+                    {floatingHearts.length > 0 && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+                      >
+                        {floatingHearts.map((h) => (
+                          <span
+                            key={h.id}
+                            style={{ left: `${h.left}%` }}
+                            className="ls-float-heart absolute bottom-6 text-rose-500"
+                          >
+                            <Heart size={20} className="fill-rose-500" />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      ref={chatScrollRef}
+                      onScroll={handleChatScroll}
+                      className="ls-scroll relative z-10 h-full overflow-y-auto overscroll-contain pb-3 pr-0.5"
+                      aria-live="polite"
+                    >
+                      {messages.length === 0 && (
+                        <div className="flex h-full min-h-[240px] flex-col items-center justify-center px-4 text-center">
+                          <div
+                            className={`mb-4 flex h-14 w-14 items-center justify-center rounded-[20px] border shadow-sm ${
+                              dark
+                                ? "border-[#3a3b35] bg-[#242521] text-[#d5cab6]"
+                                : "border-[#e3dbce] bg-[#fffdf9] text-[#5a5345]"
+                            }`}
+                          >
+                            <MessageCircle size={22} />
+                          </div>
+                          <h2 className="font-display text-xl font-medium tracking-tight">
+                            Just the two of you.
+                          </h2>
+                          <p className={`mt-1.5 max-w-[260px] text-xs leading-relaxed ${muted}`}>
+                            Send a message, photos, videos, voice notes, or call — encrypted end to end.
+                          </p>
+                          <div className="mt-4 flex flex-wrap justify-center gap-2">
+                            {[
+                              "Hey, thinking of you ❤️",
+                              "How's your day?",
+                              "Call when you're free?",
+                            ].map((starter) => (
+                              <button
+                                key={starter}
+                                type="button"
+                                onClick={() => void sendTextMessage(starter)}
+                                className={`rounded-2xl border px-3 py-1.5 text-xs font-medium shadow-sm transition active:scale-95 ${panel}`}
+                              >
+                                {starter}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       )}
 
-                      <ChatComposer
+                      {hasOlderMessages && (
+                        <div className="flex justify-center py-2">
+                          <button
+                            type="button"
+                            onClick={loadOlderMessages}
+                            className={`rounded-xl border px-3.5 py-1.5 text-[11px] font-medium tabular-nums backdrop-blur-md transition ${panel}`}
+                          >
+                            Load older ({messages.length - visibleMessages.length} more)
+                          </button>
+                        </div>
+                      )}
+
+                      {visibleMessages.map((message, idx) => {
+                        const prev = idx > 0 ? visibleMessages[idx - 1] : null;
+                        const next =
+                          idx < visibleMessages.length - 1
+                            ? visibleMessages[idx + 1]
+                            : null;
+                        const showDate =
+                          !prev ||
+                          new Date(prev.createdAt).toDateString() !==
+                            new Date(message.createdAt).toDateString();
+                        const groupedPrev =
+                          Boolean(prev) &&
+                          !showDate &&
+                          prev?.msgType !== "call" &&
+                          message.msgType !== "call" &&
+                          prev?.sender === message.sender &&
+                          message.createdAt - (prev?.createdAt || 0) < 5 * 60_000;
+                        const nextShowDate =
+                          !next ||
+                          new Date(next.createdAt).toDateString() !==
+                            new Date(message.createdAt).toDateString();
+                        const groupedNext =
+                          Boolean(next) &&
+                          !nextShowDate &&
+                          next?.msgType !== "call" &&
+                          message.msgType !== "call" &&
+                          next?.sender === message.sender &&
+                          (next?.createdAt || 0) - message.createdAt < 5 * 60_000;
+
+                        return (
+                          <MessageBubble
+                            key={message.id}
+                            message={message}
+                            showDate={showDate}
+                            groupedPrev={groupedPrev}
+                            groupedNext={groupedNext}
+                            myRole={profile.role}
+                            partnerDisplay={partnerDisplay}
+                            code={secret.code}
+                            dark={dark}
+                            theme={chatTheme}
+                            mutedClass={muted}
+                            menuOpen={openMenuMessageId === message.id}
+                            highlighted={highlightedMessageId === message.id}
+                            isPinned={romanticMeta.pinnedMessageId === message.id}
+                            fontSize={prefs.fontSize || "normal"}
+                            uploadProgress={uploadProgressMap[message.id]}
+                            cachedMediaUrl={
+                              message.media
+                                ? mediaUrlCacheRef.current.get(message.media.mediaId)
+                                : undefined
+                            }
+                            onCacheMediaUrl={cacheMediaUrl}
+                            onPreviewImage={handlePreviewImage}
+                            onOpenViewOnce={openViewOncePhoto}
+                            onMarkViewOncePlayed={markViewOnceConsumed}
+                            onSaveImage={handleSaveBubbleImage}
+                            onSaveVideo={handleSaveVideo}
+                            onFileDownloaded={(name) =>
+                              showTempNotice(`Saved ${name}`, 2000)
+                            }
+                            onReply={handleStartReply}
+                            onJumpToMessage={jumpToMessage}
+                            onEdit={handleStartEdit}
+                            onRetry={retryMessage}
+                            onReact={toggleReaction}
+                            onPin={togglePinMessage}
+                            onToggleStar={toggleStarMessage}
+                            onUnsend={unsendMessage}
+                            onToggleMenu={setOpenMenuMessageId}
+                          />
+                        );
+                      })}
+
+                      {partnerTyping && (
+                        <div
+                          className="mt-2 flex items-end justify-start"
+                          aria-label={`${partnerDisplay} is typing`}
+                        >
+                          <div
+                            className={`inline-flex items-center gap-1 rounded-[20px] rounded-bl-md px-4 py-3.5 shadow-sm ${
+                              dark
+                                ? chatTheme.partnerBubbleDark
+                                : chatTheme.partnerBubbleLight
+                            }`}
+                          >
+                            <span
+                              className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                              style={{ animationDelay: "0ms" }}
+                            />
+                            <span
+                              className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                              style={{ animationDelay: "160ms" }}
+                            />
+                            <span
+                              className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                              style={{ animationDelay: "320ms" }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {(unreadCount > 0 || showScrollBottom) && (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => scrollToBottom(true)}
+                          aria-label={
+                            unreadCount > 0
+                              ? "Jump to new messages"
+                              : "Scroll to latest"
+                          }
+                          className={`pointer-events-auto flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-xl transition active:scale-95 ${
+                            unreadCount > 0
+                              ? `text-white ${chatTheme.accentBg}`
+                              : dark
+                              ? "border border-[#3f403a] bg-[#222320]/90 text-[#eee9df]"
+                              : "border border-[#dfd7c9] bg-white/95 text-[#24211b]"
+                          }`}
+                        >
+                          <ArrowDown size={13} />
+                          <span className="tabular-nums">
+                            {unreadCount > 0 ? `${unreadCount} new` : "Latest"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {notice && (
+                    <p className={`mt-1 shrink-0 text-center text-[11px] ${muted}`}>
+                      {notice}
+                    </p>
+                  )}
+
+                  <ChatComposer
+                    dark={dark}
+                    panelClass={panel}
+                    mutedClass={muted}
+                    accentClass={chatTheme.accentBg}
+                    myRole={profile.role}
+                    partnerDisplay={partnerDisplay}
+                    draftStorageRoom={profile.roomFingerprint}
+                    replyingTo={replyingTo}
+                    editingMessage={editingMessage}
+                    uploadingMedia={uploadingMedia}
+                    enterToSend={Boolean(prefs.enterToSend)}
+                    onCancelReply={() => setReplyingTo(null)}
+                    onCancelEdit={() => setEditingMessage(null)}
+                    onTyping={sendTypingSignal}
+                    onSendText={(txt) => void sendTextMessage(txt)}
+                    onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
+                    onPickImages={(files, caption, viewOnce, hd) =>
+                      void handleImagesPicked(files, caption, viewOnce, hd)
+                    }
+                    onPickVideo={(file, caption, meta) =>
+                      void handleVideoPicked(file, caption, meta)
+                    }
+                    onPickFile={(file, caption) =>
+                      void handleFilePicked(file, caption)
+                    }
+                    onSendAudio={(bytes, mime, dur, viewOnce) =>
+                      void handleAudioRecorded(bytes, mime, dur, viewOnce)
+                    }
+                    onMediaPickerOpen={handleMediaPickerOpen}
+                    onMediaPickerClose={handleMediaPickerClose}
+                    onMicError={(msg) => showTempNotice(msg, 3200)}
+                  />
+                </div>
+              </section>
+            )}
+
+            {screen === "profile" && (
+              <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-8">
+                <section className="ls-fade-up mx-auto max-w-[680px] space-y-4">
+                  {/* Top Bar */}
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setScreen("chat")}
+                      aria-label="Back to chat"
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors ${panel}`}
+                    >
+                      <ArrowLeft size={16} />
+                      <span>Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void lockSpace()}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors ${panel}`}
+                    >
+                      <LockKeyhole size={14} />
+                      <span>Lock</span>
+                    </button>
+                  </div>
+
+                  {/* Hero Profile Card */}
+                  <div
+                    className={`flex flex-col items-center rounded-[28px] border px-6 py-7 text-center shadow-sm backdrop-blur-xl ${panel}`}
+                  >
+                    <div
+                      className={`relative flex h-24 w-24 items-center justify-center rounded-full shadow-md ring-4 ${
+                        dark ? "ring-white/10" : "ring-white"
+                      } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
+                    >
+                      {partnerAvatar ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={partnerAvatar}
+                          alt={partnerDisplay}
+                          className="h-full w-full rounded-full object-cover"
+                        />
+                      ) : (
+                        <Heart size={36} />
+                      )}
+                      {partnerOnline && (
+                        <span
+                          className={`absolute bottom-1 right-1 h-4 w-4 rounded-full border-[3px] bg-emerald-500 ${
+                            dark ? "border-[#222320]" : "border-white"
+                          }`}
+                        />
+                      )}
+                      {disappearBadge && (
+                        <span
+                          title="Disappearing messages on"
+                          className={`absolute bottom-0 left-0 flex h-7 w-7 items-center justify-center rounded-full border-[3px] bg-amber-500 text-white shadow-sm ${
+                            dark ? "border-[#222320]" : "border-white"
+                          }`}
+                        >
+                          <Timer size={13} strokeWidth={2.4} />
+                        </span>
+                      )}
+                    </div>
+
+                    <h1 className="mt-4 font-display text-2xl font-medium tracking-tight">
+                      {partnerDisplay}
+                    </h1>
+                    <p className={`mt-1 text-xs tabular-nums ${muted}`}>
+                      {partnerTyping
+                        ? "typing…"
+                        : partnerOnline
+                        ? `Online${daysTogether ? ` · Day ${daysTogether}` : ""}`
+                        : partnerLastSeen
+                        ? (void lastSeenTick, formatLastSeen(partnerLastSeen))
+                        : daysTogether
+                        ? `Day ${daysTogether} together`
+                        : "End-to-end encrypted"}
+                    </p>
+                    {partnerBio && (
+                      <p className={`mt-2 max-w-[320px] text-xs leading-relaxed ${dark ? "text-[#d5cfc4]" : "text-[#51493c]"}`}>
+                        {partnerBio}
+                      </p>
+                    )}
+                    <p className={`mt-1.5 inline-flex items-center gap-1 text-[11px] ${muted}`}>
+                      <ShieldCheck size={12} className="text-emerald-500" />
+                      <span>Private encrypted space for two</span>
+                    </p>
+
+                    {/* Quick Actions */}
+                    <div className="mt-5 grid w-full max-w-[400px] grid-cols-5 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startCall("audio")}
+                        className={`flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                          dark
+                            ? "border-[#383934] bg-white/[0.04] hover:bg-white/10"
+                            : "border-[#e5ddcf] bg-[#f8f4ed] hover:bg-[#efe8db]"
+                        }`}
+                      >
+                        <Phone size={16} />
+                        <span>Call</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startCall("video")}
+                        className={`flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                          dark
+                            ? "border-[#383934] bg-white/[0.04] hover:bg-white/10"
+                            : "border-[#e5ddcf] bg-[#f8f4ed] hover:bg-[#efe8db]"
+                        }`}
+                      >
+                        <Video size={16} />
+                        <span>Video</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProfileLoveOpen((v) => !v)}
+                        className={`flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                          profileLoveOpen
+                            ? "border-rose-400/50 bg-rose-500/12 text-rose-500"
+                            : dark
+                            ? "border-[#383934] bg-white/[0.04] text-rose-400 hover:bg-white/10"
+                            : "border-[#e5ddcf] bg-[#f8f4ed] text-rose-600 hover:bg-[#efe8db]"
+                        }`}
+                      >
+                        <Heart size={16} className="fill-current opacity-85" />
+                        <span>Love</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProfileTab("search")}
+                        className={`flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                          profileTab === "search"
+                            ? dark
+                              ? "border-white/25 bg-white/12"
+                              : "border-[#24211b]/25 bg-[#ebe3d6]"
+                            : dark
+                            ? "border-[#383934] bg-white/[0.04] hover:bg-white/10"
+                            : "border-[#e5ddcf] bg-[#f8f4ed] hover:bg-[#efe8db]"
+                        }`}
+                      >
+                        <Search size={16} />
+                        <span>Search</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScreen("settings")}
+                        className={`flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-[11px] font-medium transition active:scale-95 ${
+                          dark
+                            ? "border-[#383934] bg-white/[0.04] hover:bg-white/10"
+                            : "border-[#e5ddcf] bg-[#f8f4ed] hover:bg-[#efe8db]"
+                        }`}
+                      >
+                        <Settings2 size={16} />
+                        <span>Settings</span>
+                      </button>
+                    </div>
+
+                    {profileLoveOpen && (
+                      <div className="mt-4 grid w-full max-w-[400px] grid-cols-2 gap-1.5 sm:grid-cols-3">
+                        {LOVE_GESTURES.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              void sendThinkingOfYou(g.id);
+                              setScreen("chat");
+                            }}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition active:scale-95 ${
+                              dark
+                                ? "border-[#383934] bg-white/[0.04] hover:bg-white/10"
+                                : "border-[#e5ddcf] bg-[#f8f4ed] hover:bg-[#efe8db]"
+                            }`}
+                          >
+                            <span>{g.emoji}</span>
+                            <span className="truncate">{g.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Disappearing Messages Control */}
+                  <div className={`rounded-3xl border p-4 ${panel}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-sm font-semibold">
+                        <Timer
+                          size={15}
+                          className={disappearBadge ? "text-amber-500" : muted}
+                        />
+                        <span>Disappearing messages</span>
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          disappearBadge
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : dark
+                            ? "bg-white/8 text-[#a49f94]"
+                            : "bg-black/[0.05] text-[#7d7567]"
+                        }`}
+                      >
+                        {disappearBadge ? `On · ${disappearBadge}` : "Off"}
+                      </span>
+                    </div>
+                    <div
+                      className={`mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 ${
+                        dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+                      }`}
+                    >
+                      {[
+                        { sec: 0, label: "Off" },
+                        { sec: 86400, label: "24 hours" },
+                        { sec: 604800, label: "7 days" },
+                      ].map((opt) => {
+                        const active = (prefs.disappearAfterSec || 0) === opt.sec;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => selectDisappearTimer(opt.sec)}
+                            className={`rounded-lg px-2 py-2 text-xs font-medium transition ${
+                              active
+                                ? dark
+                                  ? "bg-[#31322d] text-white shadow-sm"
+                                  : "bg-white text-[#24211b] shadow-sm"
+                                : muted
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Full-Page Media & Search Tabs */}
+                  <div className="space-y-3">
+                    <div
+                      className={`inline-flex items-center gap-1 rounded-2xl border p-1 ${panel}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setProfileTab("media")}
+                        className={`rounded-xl px-4 py-1.5 text-xs font-medium transition ${
+                          profileTab === "media"
+                            ? dark
+                              ? "bg-white/15 text-white"
+                              : "bg-[#f0e9dd] text-[#24211b]"
+                            : muted
+                        }`}
+                      >
+                        Shared media ({sharedMediaCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProfileTab("search")}
+                        className={`rounded-xl px-4 py-1.5 text-xs font-medium transition ${
+                          profileTab === "search"
+                            ? dark
+                              ? "bg-white/15 text-white"
+                              : "bg-[#f0e9dd] text-[#24211b]"
+                            : muted
+                        }`}
+                      >
+                        Search & starred
+                      </button>
+                    </div>
+
+                    {profileTab === "media" ? (
+                      <GalleryView
+                        messages={messages}
+                        myRole={profile.role}
+                        partnerDisplay={partnerDisplay}
+                        code={secret.code}
                         dark={dark}
                         panelClass={panel}
                         mutedClass={muted}
-                        accentClass={chatTheme.accentBg}
+                        cachedUrls={mediaUrlCacheRef.current}
+                        onCacheMediaUrl={cacheMediaUrl}
+                        onPreviewImage={handlePreviewImage}
+                        onSaveVideo={handleSaveVideo}
+                      />
+                    ) : (
+                      <SpaceSearchView
+                        messages={messages}
                         myRole={profile.role}
                         partnerDisplay={partnerDisplay}
-                        draftStorageRoom={profile.roomFingerprint}
-                        replyingTo={replyingTo}
-                        editingMessage={editingMessage}
-                        uploadingMedia={uploadingMedia}
-                        onCancelReply={() => setReplyingTo(null)}
-                        onCancelEdit={() => setEditingMessage(null)}
-                        onTyping={sendTypingSignal}
-                        onSendText={(txt) => void sendTextMessage(txt)}
-                        onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
-                        onPickImage={(file, caption, viewOnce) =>
-                          void handleImagePicked(file, caption, viewOnce)
-                        }
-                        onSendAudio={(bytes, mime, dur) =>
-                          void handleAudioRecorded(bytes, mime, dur)
-                        }
-                        onMediaPickerOpen={handleMediaPickerOpen}
-                        onMediaPickerClose={handleMediaPickerClose}
-                        onMicError={(msg) => showTempNotice(msg, 3200)}
+                        dark={dark}
+                        panelClass={panel}
+                        mutedClass={muted}
+                        onJumpToMessage={(id) => {
+                          setScreen("chat");
+                          window.setTimeout(() => jumpToMessage(id), 80);
+                        }}
                       />
-                    </div>
-
-                    {/* Optional Desktop Search & Starred Drawer */}
-                    {chatSearchOpen && (
-                      <aside
-                        aria-label="Search messages"
-                        className={`hidden min-h-0 w-[320px] shrink-0 flex-col overflow-hidden rounded-[28px] border shadow-sm backdrop-blur-xl lg:flex ${panel}`}
-                      >
-                        <div
-                          className={`flex shrink-0 items-center justify-between border-b px-4 py-3 ${
-                            dark ? "border-[#343530]" : "border-[#e6ded2]"
-                          }`}
-                        >
-                          <p className="font-display text-base font-medium">Search</p>
-                          <button
-                            type="button"
-                            onClick={() => setChatSearchOpen(false)}
-                            aria-label="Close search"
-                            className={`rounded-full p-1.5 ${muted} hover:bg-black/5`}
-                          >
-                            <X size={16} />
-                          </button>
-                        </div>
-                        <div className="ls-scroll min-h-0 flex-1 overflow-y-auto p-3.5">
-                          <SpaceSearchView
-                            messages={messages}
-                            myRole={profile.role}
-                            partnerDisplay={partnerDisplay}
-                            dark={dark}
-                            panelClass={panel}
-                            mutedClass={muted}
-                            onJumpToMessage={jumpToMessage}
-                          />
-                        </div>
-                      </aside>
                     )}
-                  </section>
-                )}
-
-                {activeSection === "memories" && (
-                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-                    <MemoriesView
-                      meta={romanticMeta}
-                      messages={messages}
-                      myRole={profile.role}
-                      partnerDisplay={partnerDisplay}
-                      code={secret.code}
-                      dark={dark}
-                      theme={chatTheme}
-                      panelClass={panel}
-                      mutedClass={muted}
-                      fieldClass={field}
-                      cachedUrls={mediaUrlCacheRef.current}
-                      onCacheMediaUrl={cacheMediaUrl}
-                      onPreviewImage={handlePreviewImage}
-                      onJumpToMessage={jumpToMessage}
-                      onUpdateMeta={updateRomanticMeta}
-                    />
                   </div>
-                )}
-
-                {activeSection === "gallery" && (
-                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-                    <GalleryView
-                      messages={messages}
-                      myRole={profile.role}
-                      partnerDisplay={partnerDisplay}
-                      code={secret.code}
-                      dark={dark}
-                      panelClass={panel}
-                      mutedClass={muted}
-                      cachedUrls={mediaUrlCacheRef.current}
-                      onCacheMediaUrl={cacheMediaUrl}
-                      onPreviewImage={handlePreviewImage}
-                    />
-                  </div>
-                )}
-
-                {activeSection === "our-space" && (
-                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-                    <OurSpaceView
-                      meta={romanticMeta}
-                      myRole={profile.role}
-                      partnerDisplay={partnerDisplay}
-                      daysTogether={daysTogether}
-                      milestoneCountdown={milestoneCountdown}
-                      dark={dark}
-                      theme={chatTheme}
-                      panelClass={panel}
-                      mutedClass={muted}
-                      fieldClass={field}
-                      onUpdateMeta={updateRomanticMeta}
-                      onSendGesture={(g) => void sendThinkingOfYou(g)}
-                    />
-                  </div>
-                )}
-
-                {activeSection === "settings" && (
-                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-                    <section className="ls-fade-up mx-auto max-w-[740px] space-y-4 pb-8">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <h1 className="font-display text-2xl font-medium tracking-tight sm:text-3xl">
-                            Settings
-                          </h1>
-                          <p className={`mt-1 text-xs ${muted}`}>
-                            Personalize appearance, sounds, privacy, and device keys.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = !dark;
-                            setDark(next);
-                            saveThemeDark(next);
-                          }}
-                          className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border transition-colors lg:hidden ${panel}`}
-                          aria-label="Toggle theme"
-                        >
-                          {dark ? <Sun size={17} /> : <Moon size={17} />}
-                        </button>
-                      </div>
-
-                      {renderSpaceTabs()}
-                      {renderSpaceInspectorBody()}
-                    </section>
-                  </div>
-                )}
+                </section>
               </div>
-            </div>
+            )}
 
-            <MobileBottomNav
-              active={activeSection}
-              onSelect={(s) => setScreen(s)}
-              dark={dark}
-              theme={chatTheme}
-              mutedClass={muted}
-              unreadCount={unreadCount}
-              readyCapsulesCount={readyCapsulesCount}
-            />
+            {screen === "settings" && (
+              <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-6">
+                <section className="ls-fade-up mx-auto max-w-[680px] space-y-4">
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setScreen("chat")}
+                        aria-label="Back to chat"
+                        className={`flex h-10 w-10 items-center justify-center rounded-full border transition-colors ${panel}`}
+                      >
+                        <ArrowLeft size={17} />
+                      </button>
+                      <div>
+                        <h1 className="font-display text-2xl font-medium tracking-tight">
+                          Settings
+                        </h1>
+                        <p className={`text-xs ${muted}`}>
+                          Themes, sounds, privacy, and room controls.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void lockSpace()}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors ${panel}`}
+                    >
+                      <LockKeyhole size={14} />
+                      <span>Lock</span>
+                    </button>
+                  </div>
+
+                  {renderSpaceTabs()}
+                  {renderSpaceInspectorBody()}
+                </section>
+              </div>
+            )}
           </div>
         )}
       </div>

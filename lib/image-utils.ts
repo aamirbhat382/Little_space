@@ -87,3 +87,55 @@ export async function compressImageForEncryption(
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export interface VideoMetadataInfo {
+  durationSec: number;
+  width: number;
+  height: number;
+}
+
+export function readVideoMetadata(file: File): Promise<VideoMetadataInfo> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    video.playsInline = true;
+
+    const cleanup = () => {
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+    };
+
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve({ durationSec: 0, width: 0, height: 0 });
+    }, 4500);
+
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const durationSec = Number.isFinite(video.duration)
+        ? Math.max(0, Math.round(video.duration))
+        : 0;
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      cleanup();
+      resolve({ durationSec, width, height });
+    };
+
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      cleanup();
+      resolve({ durationSec: 0, width: 0, height: 0 });
+    };
+
+    video.src = url;
+  });
+}
+
+export function formatMediaSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

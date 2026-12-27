@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { EncryptedImage } from "@/components/EncryptedImage";
+import { EncryptedVideo } from "@/components/EncryptedVideo";
 import type { ChatMessage, MediaAttachment, Role } from "@/lib/types";
 
 interface GalleryViewProps {
@@ -16,6 +17,7 @@ interface GalleryViewProps {
   cachedUrls: Map<string, string>;
   onCacheMediaUrl: (mediaId: string, url: string) => void;
   onPreviewImage: (url: string, attachment?: MediaAttachment) => void;
+  onSaveVideo?: (url: string, attachment: MediaAttachment) => void;
 }
 
 export function GalleryView({
@@ -29,38 +31,46 @@ export function GalleryView({
   cachedUrls,
   onCacheMediaUrl,
   onPreviewImage,
+  onSaveVideo,
 }: GalleryViewProps) {
-  const [filter, setFilter] = useState<"all" | "mine" | "partner">("all");
+  const [filter, setFilter] = useState<"all" | "photos" | "videos">("all");
 
-  const allPhotos = useMemo(
+  const allMedia = useMemo(
     () =>
       messages
-        .filter((m) => m.msgType === "image" && Boolean(m.media) && !m.media?.viewOnce)
+        .filter(
+          (m) =>
+            (m.msgType === "image" || m.msgType === "video") &&
+            Boolean(m.media) &&
+            !m.media?.viewOnce
+        )
         .reverse(),
     [messages]
   );
 
-  const photos = useMemo(() => {
-    if (filter === "mine") return allPhotos.filter((m) => m.sender === myRole);
-    if (filter === "partner") return allPhotos.filter((m) => m.sender !== myRole);
-    return allPhotos;
-  }, [allPhotos, filter, myRole]);
+  const items = useMemo(() => {
+    if (filter === "photos") return allMedia.filter((m) => m.msgType === "image");
+    if (filter === "videos") return allMedia.filter((m) => m.msgType === "video");
+    return allMedia;
+  }, [allMedia, filter]);
+
+  const photoCount = useMemo(
+    () => allMedia.filter((m) => m.msgType === "image").length,
+    [allMedia]
+  );
+  const videoCount = allMedia.length - photoCount;
 
   return (
-    <div className="ls-fade-up space-y-5 pb-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-medium tracking-tight sm:text-3xl">
-            Gallery
-          </h1>
-          <p className={`mt-1 text-xs tabular-nums ${mutedClass}`}>
-            {allPhotos.length} encrypted {allPhotos.length === 1 ? "photo" : "photos"} shared in this space
-          </p>
-        </div>
+    <div className="space-y-3.5 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className={`text-xs tabular-nums ${mutedClass}`}>
+          {photoCount} {photoCount === 1 ? "photo" : "photos"} · {videoCount}{" "}
+          {videoCount === 1 ? "video" : "videos"}
+        </p>
 
         <div
           role="tablist"
-          aria-label="Filter photos"
+          aria-label="Filter media"
           className={`inline-flex items-center gap-1 rounded-xl p-1 ${
             dark ? "bg-[#171816]" : "bg-[#ece5d9]"
           }`}
@@ -68,8 +78,8 @@ export function GalleryView({
           {(
             [
               { id: "all", label: "All" },
-              { id: "mine", label: "From you" },
-              { id: "partner", label: partnerDisplay },
+              { id: "photos", label: "Photos" },
+              { id: "videos", label: "Videos" },
             ] as const
           ).map((tab) => {
             const active = filter === tab.id;
@@ -80,7 +90,7 @@ export function GalleryView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setFilter(tab.id)}
-                className={`max-w-[140px] truncate whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                   active
                     ? dark
                       ? "bg-[#31322d] text-[#f5f0e7] shadow-sm"
@@ -95,39 +105,53 @@ export function GalleryView({
         </div>
       </div>
 
-      <div className={`rounded-[26px] border p-4 shadow-sm backdrop-blur-xl sm:p-5 ${panelClass}`}>
-        {photos.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
+      <div className={`rounded-3xl border p-3.5 shadow-sm backdrop-blur-xl ${panelClass}`}>
+        {items.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-12 text-center">
             <div
-              className={`mb-4 flex h-14 w-14 items-center justify-center rounded-2xl ${
+              className={`mb-3 flex h-12 w-12 items-center justify-center rounded-2xl ${
                 dark ? "bg-white/[0.06]" : "bg-[#f2ece1]"
               } ${mutedClass}`}
             >
-              <ImageIcon size={22} />
+              <ImageIcon size={20} />
             </div>
-            <p className="font-display text-lg font-medium">No photos here yet</p>
-            <p className={`mt-1 max-w-[260px] text-xs leading-relaxed ${mutedClass}`}>
-              Photos you share in chat are encrypted locally and collected here automatically.
+            <p className="font-display text-base font-medium">No media yet</p>
+            <p className={`mt-1 max-w-[240px] text-xs leading-relaxed ${mutedClass}`}>
+              Shared photos and videos are encrypted on your device and collected here.
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {photos.map((m) =>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            {items.map((m) =>
               m.media ? (
-                <div key={m.id} className="group space-y-1.5">
-                  <div className="relative overflow-hidden rounded-2xl transition-transform duration-150 group-hover:scale-[1.015]">
-                    <EncryptedImage
-                      code={code}
-                      attachment={m.media}
-                      cachedUrl={cachedUrls.get(m.media.mediaId)}
-                      deleteAfterLocalSave={m.sender !== myRole}
-                      onCacheUrl={onCacheMediaUrl}
-                      onPreview={onPreviewImage}
-                      dark={dark}
-                      square
-                    />
+                <div key={m.id} className="group space-y-1">
+                  <div className="relative overflow-hidden rounded-xl transition-transform duration-150 group-hover:scale-[1.015]">
+                    {m.msgType === "video" ? (
+                      <EncryptedVideo
+                        code={code}
+                        attachment={m.media}
+                        cachedUrl={cachedUrls.get(m.media.mediaId)}
+                        deleteAfterLocalSave={m.sender !== myRole}
+                        onCacheUrl={onCacheMediaUrl}
+                        onSaveVideo={onSaveVideo}
+                        mine={m.sender === myRole}
+                        dark={dark}
+                        compact
+                      />
+                    ) : (
+                      <EncryptedImage
+                        code={code}
+                        attachment={m.media}
+                        cachedUrl={cachedUrls.get(m.media.mediaId)}
+                        deleteAfterLocalSave={m.sender !== myRole}
+                        onCacheUrl={onCacheMediaUrl}
+                        onPreview={onPreviewImage}
+                        dark={dark}
+                        square
+                      />
+                    )}
                   </div>
-                  <div className={`flex items-center justify-between gap-2 px-0.5 text-[11px] ${mutedClass}`}>
+                  <div className={`flex items-center justify-between gap-1.5 px-0.5 text-[10px] ${mutedClass}`}>
                     <span className="truncate">
                       {m.text || (m.sender === myRole ? "You" : partnerDisplay)}
                     </span>

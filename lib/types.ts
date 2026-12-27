@@ -2,7 +2,7 @@ export type Role = "A" | "B";
 
 export type MessageStatus = "sending" | "sent" | "delivered" | "read" | "failed";
 
-export type MessageKind = "text" | "image" | "audio" | "call";
+export type MessageKind = "text" | "image" | "video" | "audio" | "file" | "call";
 
 export interface ReplyRef {
   id: string;
@@ -17,7 +17,12 @@ export interface MediaAttachment {
   width?: number;
   height?: number;
   durationSec?: number;
+  sizeBytes?: number;
+  chunkIds?: string[];
+  chunkIvs?: string[];
   viewOnce?: boolean;
+  isRound?: boolean;
+  fileName?: string;
 }
 
 export interface CallLogMeta {
@@ -120,6 +125,8 @@ export interface RomanticMeta {
   pinnedMessageId?: string;
   pinnedMessagePreview?: string;
   moods?: Partial<Record<Role, MoodStatus>>;
+  avatars?: Partial<Record<Role, string>>;
+  bios?: Partial<Record<Role, string>>;
   bucketList?: BucketListItem[];
   sharedNotes?: SharedNoteItem[];
   dailyAnswers?: DailyQuestionState;
@@ -137,19 +144,30 @@ export interface SecretData {
 
 export type PushDisguisePreset = "default" | "journal" | "notes" | "backup" | "custom";
 
-export type NotificationSoundPreset = "chime" | "bell" | "none";
+export type NotificationSoundPreset = "chime" | "bell" | "pop" | "droplet" | "none";
+
+export type ChatWallpaperPreset = "as-doodle" | "dots" | "glow" | "none" | "custom";
+
+export type ChatFontSize = "compact" | "normal" | "cozy";
 
 export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
   chatTheme?: string;
-  chatWallpaper?: "as-doodle" | "none";
+  chatWallpaper?: ChatWallpaperPreset;
+  customWallpaperOpacity?: number;
+  customWallpaperBlur?: number;
   disappearAfterSec?: number;
   pushDisguisePreset?: PushDisguisePreset;
   pushCustomTitle?: string;
   pushCustomBody?: string;
   partnerNickname?: string;
+  chatSoundEnabled?: boolean;
+  sendSoundEnabled?: boolean;
+  hapticsEnabled?: boolean;
   notificationSound?: NotificationSoundPreset;
+  fontSize?: ChatFontSize;
+  enterToSend?: boolean;
   myBio?: string;
 }
 

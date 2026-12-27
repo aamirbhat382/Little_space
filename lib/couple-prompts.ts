@@ -67,6 +67,87 @@ export function triggerHaptic(ms = 10): void {
   }
 }
 
+export const LOVE_GESTURES: Array<{
+  id: "thinking" | "hug" | "kiss" | "miss" | "proud" | "love";
+  emoji: string;
+  label: string;
+  sentNotice: string;
+  receivedNotice: (from: string) => string;
+}> = [
+  {
+    id: "thinking",
+    emoji: "💭",
+    label: "Thinking of you",
+    sentNotice: "Sent a warm thought",
+    receivedNotice: (from) => `${from} is thinking of you`,
+  },
+  {
+    id: "hug",
+    emoji: "🤗",
+    label: "Warm hug",
+    sentNotice: "Sent a warm hug",
+    receivedNotice: (from) => `${from} sent you a warm hug`,
+  },
+  {
+    id: "kiss",
+    emoji: "😘",
+    label: "Quick kiss",
+    sentNotice: "Sent a quick kiss",
+    receivedNotice: (from) => `${from} sent you a quick kiss`,
+  },
+  {
+    id: "miss",
+    emoji: "🌙",
+    label: "Missing you",
+    sentNotice: "Sent “missing you”",
+    receivedNotice: (from) => `${from} is missing you`,
+  },
+  {
+    id: "proud",
+    emoji: "✨",
+    label: "Proud of you",
+    sentNotice: "Sent “proud of you”",
+    receivedNotice: (from) => `${from} is proud of you`,
+  },
+  {
+    id: "love",
+    emoji: "❤️",
+    label: "Love you",
+    sentNotice: "Sent “love you”",
+    receivedNotice: (from) => `${from} loves you`,
+  },
+];
+
+export function playSendPop(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(360, now);
+    osc.frequency.exponentialRampToValueAtTime(620, now + 0.06);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.04, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 250);
+  } catch {
+    // Ignore audio context blocks
+  }
+}
+
 export function playGentleSound(preset: NotificationSoundPreset = "chime"): void {
   if (preset === "none" || typeof window === "undefined") return;
   try {
@@ -78,20 +159,45 @@ export function playGentleSound(preset: NotificationSoundPreset = "chime"): void
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
-    const gain = ctx.createGain();
-    gain.connect(ctx.destination);
-
     if (preset === "bell") {
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
       const osc = ctx.createOscillator();
       osc.type = "sine";
       osc.frequency.setValueAtTime(587.33, now);
       osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.35);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.07, now + 0.015);
+      gain.gain.linearRampToValueAtTime(0.075, now + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
       osc.connect(gain);
       osc.start(now);
       osc.stop(now + 0.56);
+    } else if (preset === "pop") {
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.075);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.06, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } else if (preset === "droplet") {
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.12);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.25);
     } else {
       const notes = [523.25, 659.25];
       notes.forEach((freq, i) => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { memo } from "react";
+import type { ChatWallpaperPreset } from "@/lib/types";
 
 // Delicate WhatsApp-style repeating doodle tile blending A, S, tiny hearts, and sparkles
 const AS_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="168" height="168" viewBox="0 0 168 168">
@@ -27,13 +28,76 @@ const MASK_URL = `url("data:image/svg+xml,${encodeURIComponent(AS_DOODLE_SVG)}")
 
 interface ChatWallpaperProps {
   dark: boolean;
+  variant?: ChatWallpaperPreset;
+  customUrl?: string | null;
+  customOpacity?: number;
+  customBlur?: number;
   className?: string;
 }
 
 export const ChatWallpaper = memo(function ChatWallpaper({
   dark,
+  variant = "as-doodle",
+  customUrl = null,
+  customOpacity = 0.45,
+  customBlur = 0,
   className = "",
 }: ChatWallpaperProps) {
+  if (variant === "none") return null;
+
+  if (variant === "custom" && customUrl) {
+    return (
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 overflow-hidden ${className}`}
+      >
+        <div
+          className="absolute -inset-4 bg-cover bg-center bg-no-repeat transition-[opacity,filter] duration-200"
+          style={{
+            backgroundImage: `url("${customUrl}")`,
+            opacity: Math.min(0.95, Math.max(0.15, customOpacity)),
+            filter: customBlur > 0 ? `blur(${customBlur}px)` : undefined,
+          }}
+        />
+        <div
+          className={`absolute inset-0 ${
+            dark ? "bg-black/35" : "bg-[#f8f4ee]/25"
+          }`}
+        />
+      </div>
+    );
+  }
+
+  if (variant === "dots") {
+    return (
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 ${
+          dark ? "opacity-[0.14]" : "opacity-[0.18]"
+        } ${className}`}
+        style={{
+          backgroundImage:
+            "radial-gradient(currentColor 1px, transparent 1px)",
+          backgroundSize: "18px 18px",
+        }}
+      />
+    );
+  }
+
+  if (variant === "glow") {
+    return (
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 ${className}`}
+        style={{
+          background: dark
+            ? "radial-gradient(circle at 18% 14%, rgba(255,214,170,0.08), transparent 45%), radial-gradient(circle at 82% 84%, rgba(235,160,185,0.07), transparent 48%)"
+            : "radial-gradient(circle at 18% 14%, rgba(230,175,130,0.16), transparent 48%), radial-gradient(circle at 82% 84%, rgba(215,155,175,0.14), transparent 50%)",
+        }}
+      />
+    );
+  }
+
   return (
     <div
       aria-hidden="true"

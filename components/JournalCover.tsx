@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Sparkles } from "lucide-react";
+import { formatTime12h } from "@/lib/format-time";
 
 type JournalSection = "today" | "gratitude" | "ideas";
 
@@ -113,9 +114,7 @@ export function JournalCover({
         // Ignore storage errors
       }
     }
-    setSavedAt(
-      new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    );
+    setSavedAt(formatTime12h(Date.now()));
   }
 
   function appendPrompt(prompt: string) {

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Loader2, Pause, Play, VolumeX } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { EyeOff, Loader2, Mic, Pause, Play, RotateCcw } from "lucide-react";
 import { downloadEncryptedMediaUrl } from "@/lib/transport";
 import type { MediaAttachment } from "@/lib/types";
 
@@ -11,9 +11,12 @@ interface EncryptedAudioProps {
   cachedUrl?: string;
   deleteAfterLocalSave?: boolean;
   onCacheUrl: (mediaId: string, url: string) => void;
+  onViewOnceFinished?: () => void;
   mine: boolean;
   dark: boolean;
 }
+
+const SPEEDS = [1, 1.5, 2] as const;
 
 function fmtSec(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -22,12 +25,32 @@ function fmtSec(sec: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+function makeBars(seed: string, count = 30): number[] {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const bars: number[] = [];
+  for (let i = 0; i < count; i++) {
+    h ^= h << 13;
+    h ^= h >>> 17;
+    h ^= h << 5;
+    const raw = (Math.abs(h) % 100) / 100;
+    // Gentle voice-like envelope so the waveform feels organic
+    const env = 0.65 + 0.35 * Math.sin((i / Math.max(1, count - 1)) * Math.PI);
+    bars.push(Math.min(1, Math.max(0.22, (0.24 + raw * 0.76) * env)));
+  }
+  return bars;
+}
+
 export function EncryptedAudio({
   code,
   attachment,
   cachedUrl,
   deleteAfterLocalSave = false,
   onCacheUrl,
+  onViewOnceFinished,
   mine,
   dark,
 }: EncryptedAudioProps) {
@@ -37,49 +60,63 @@ export function EncryptedAudio({
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(attachment.durationSec || 0);
+  const [speedIdx, setSpeedIdx] = useState(0);
+  const [scrubbing, setScrubbing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const waveRef = useRef<HTMLDivElement | null>(null);
+
+  const bars = useMemo(() => makeBars(attachment.mediaId, 30), [attachment.mediaId]);
 
   useEffect(() => {
     if (cachedUrl) setUrl(cachedUrl);
   }, [cachedUrl]);
 
   useEffect(() => {
+    if (attachment.durationSec && attachment.durationSec > 0) {
+      setDurationSec(attachment.durationSec);
+    }
+  }, [attachment.durationSec]);
+
+  useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
+      if (audioRef.current) audioRef.current.pause();
     };
   }, []);
 
+  async function ensureLoaded(): Promise<string | null> {
+    if (url) return url;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const playUrl = await downloadEncryptedMediaUrl(
+        code,
+        attachment,
+        deleteAfterLocalSave
+      );
+      if (!attachment.viewOnce) {
+        onCacheUrl(attachment.mediaId, playUrl);
+      }
+      setUrl(playUrl);
+      setLoading(false);
+      return playUrl;
+    } catch {
+      setFailed(true);
+      setLoading(false);
+      return null;
+    }
+  }
+
   async function togglePlay() {
     if (loading) return;
-
-    let playUrl = url;
-    if (!playUrl) {
-      setLoading(true);
-      setFailed(false);
-      try {
-        playUrl = await downloadEncryptedMediaUrl(
-          code,
-          attachment,
-          deleteAfterLocalSave
-        );
-        onCacheUrl(attachment.mediaId, playUrl);
-        setUrl(playUrl);
-      } catch {
-        setFailed(true);
-        setLoading(false);
-        return;
-      }
-      setLoading(false);
-    }
+    const playUrl = await ensureLoaded();
+    if (!playUrl) return;
 
     const audio = audioRef.current;
     if (!audio) return;
 
-    if (audio.src !== playUrl) {
-      audio.src = playUrl;
-    }
+    if (audio.src !== playUrl) audio.src = playUrl;
+    audio.playbackRate = SPEEDS[speedIdx];
 
     if (playing) {
       audio.pause();
@@ -94,26 +131,79 @@ export function EncryptedAudio({
     }
   }
 
-  function handleSeek(fraction: number) {
-    const a = audioRef.current;
-    if (!a || !Number.isFinite(a.duration) || a.duration <= 0) return;
-    a.currentTime = Math.max(0, Math.min(1, fraction)) * a.duration;
+  function cycleSpeed() {
+    const nextIdx = (speedIdx + 1) % SPEEDS.length;
+    setSpeedIdx(nextIdx);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = SPEEDS[nextIdx];
+    }
   }
 
-  const totalSec = attachment.durationSec || 0;
+  function seekByClientX(clientX: number) {
+    const el = waveRef.current;
+    const a = audioRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    setProgress(frac * 100);
+    const knownDur =
+      a && Number.isFinite(a.duration) && a.duration > 0
+        ? a.duration
+        : durationSec;
+    if (knownDur > 0) {
+      setCurrentSec(frac * knownDur);
+    }
+    if (a && Number.isFinite(a.duration) && a.duration > 0) {
+      a.currentTime = frac * a.duration;
+    }
+  }
+
+  function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    setScrubbing(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    seekByClientX(e.clientX);
+  }
+
+  function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (!scrubbing) return;
+    e.stopPropagation();
+    seekByClientX(e.clientX);
+  }
+
+  function handlePointerUp(e: PointerEvent<HTMLDivElement>) {
+    if (!scrubbing) return;
+    e.stopPropagation();
+    setScrubbing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  }
+
+  const speed = SPEEDS[speedIdx];
+  const activeBarFloat = (progress / 100) * bars.length;
 
   return (
-    <div className="flex min-w-[200px] max-w-[260px] items-center gap-3 py-0.5">
+    <div className="flex w-[248px] max-w-[72vw] items-center gap-3 py-1 sm:w-[276px]">
       <audio
         ref={audioRef}
         preload="none"
+        onLoadedMetadata={() => {
+          const a = audioRef.current;
+          if (a && Number.isFinite(a.duration) && a.duration > 0) {
+            setDurationSec(a.duration);
+          }
+        }}
         onTimeUpdate={() => {
+          if (scrubbing) return;
           const a = audioRef.current;
           if (!a) return;
           const dur =
             Number.isFinite(a.duration) && a.duration > 0
               ? a.duration
-              : totalSec || 1;
+              : durationSec || 1;
           setCurrentSec(a.currentTime);
           setProgress(Math.min(100, (a.currentTime / dur) * 100));
         }}
@@ -121,79 +211,160 @@ export function EncryptedAudio({
           setPlaying(false);
           setProgress(0);
           setCurrentSec(0);
+          if (attachment.viewOnce && onViewOnceFinished) {
+            onViewOnceFinished();
+          }
         }}
         onPause={() => setPlaying(false)}
       />
 
+      {/* Crisp Circular Play/Pause Button */}
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
           void togglePlay();
         }}
-        aria-label={playing ? "Pause voice note" : "Play voice note"}
-        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 ${
+        aria-label={
+          failed
+            ? "Retry voice note"
+            : playing
+            ? "Pause voice note"
+            : "Play voice note"
+        }
+        className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition-all active:scale-90 ${
           mine
-            ? "bg-white/20 text-white hover:bg-white/30"
+            ? "bg-white text-[#2f2b24] hover:bg-white/95"
             : dark
-            ? "bg-white/10 text-white hover:bg-white/15"
-            : "bg-[#efe9de] text-[#4a4439] hover:bg-[#e6decb]"
+            ? "bg-[#f0ebe2] text-[#1c1d1a] hover:bg-white"
+            : "bg-[#2e2a23] text-[#fdfbf7] hover:bg-[#1f1c17]"
         }`}
       >
         {loading ? (
-          <Loader2 size={16} className="animate-spin" />
+          <Loader2 size={18} className="animate-spin" />
         ) : failed ? (
-          <VolumeX size={16} />
+          <RotateCcw size={17} />
         ) : playing ? (
-          <Pause size={16} />
+          <Pause size={17} className="fill-current" />
         ) : (
-          <Play size={16} className="ml-0.5" />
+          <Play size={17} className="ml-0.5 fill-current" />
         )}
       </button>
 
+      {/* Waveform Scrubber + Metadata */}
       <div className="min-w-0 flex-1">
         <div
+          ref={waveRef}
           role="slider"
           aria-label="Voice note progress"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(progress)}
           tabIndex={0}
-          onClick={(e) => {
-            e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            handleSeek((e.clientX - rect.left) / rect.width);
-          }}
-          className={`flex h-5 cursor-pointer items-center`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onClick={(e) => e.stopPropagation()}
+          className="relative flex h-7 cursor-pointer touch-none items-center gap-[2.5px]"
         >
-          <div
-            className={`h-1.5 w-full overflow-hidden rounded-full ${
-              mine
-                ? "bg-white/25"
-                : dark
-                ? "bg-white/15"
-                : "bg-[#e3dacb]"
-            }`}
-          >
-            <div
-              style={{ width: `${progress}%` }}
-              className={`h-full rounded-full transition-[width] duration-100 ${
-                mine ? "bg-white" : dark ? "bg-[#e0d6c5]" : "bg-[#5a5345]"
+          {bars.map((h, i) => {
+            const filled = i < activeBarFloat;
+            const barHeight = Math.round(5 + h * 20);
+            return (
+              <span
+                key={i}
+                style={{ height: `${barHeight}px` }}
+                className={`w-[3px] flex-1 rounded-full transition-all duration-150 ${
+                  loading ? "animate-pulse opacity-60" : ""
+                } ${
+                  filled
+                    ? mine
+                      ? "bg-white"
+                      : dark
+                      ? "bg-[#f0ebe2]"
+                      : "bg-[#2e2a23]"
+                    : mine
+                    ? "bg-white/32"
+                    : dark
+                    ? "bg-white/18"
+                    : "bg-[#cfc5b5]"
+                }`}
+              />
+            );
+          })}
+          {/* Subtle playhead dot */}
+          {progress > 0 && (
+            <span
+              aria-hidden="true"
+              style={{ left: `calc(${Math.min(98, Math.max(2, progress))}% - 5px)` }}
+              className={`pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full shadow-sm transition-[transform] ${
+                scrubbing ? "scale-125" : "scale-100"
+              } ${
+                mine
+                  ? "bg-white"
+                  : dark
+                  ? "bg-[#f0ebe2]"
+                  : "bg-[#2e2a23]"
               }`}
             />
-          </div>
+          )}
         </div>
+
         <div
-          className={`mt-0.5 flex justify-between text-[10px] tabular-nums ${
+          className={`mt-0.5 flex items-center justify-between text-[10.5px] leading-none tabular-nums ${
             mine
-              ? "text-white/75"
+              ? "text-white/82"
               : dark
-              ? "text-[#a49f94]"
-              : "text-[#7d7567]"
+              ? "text-[#b1aba0]"
+              : "text-[#746c5f]"
           }`}
         >
-          <span>{playing || currentSec > 0 ? fmtSec(currentSec) : "Voice note"}</span>
-          <span>{totalSec > 0 ? fmtSec(totalSec) : ""}</span>
+          <span className="inline-flex items-center gap-1">
+            {failed ? (
+              <span className="text-red-300">Tap play to retry</span>
+            ) : (
+              <>
+                {attachment.viewOnce ? (
+                  <EyeOff size={10} className="text-amber-400" />
+                ) : (
+                  <Mic size={10} className="opacity-75" />
+                )}
+                <span>
+                  {playing || currentSec > 0
+                    ? `${fmtSec(currentSec)}${durationSec > 0 ? ` / ${fmtSec(durationSec)}` : ""}`
+                    : durationSec > 0
+                    ? fmtSec(durationSec)
+                    : "Voice note"}
+                  {attachment.viewOnce ? " · 1×" : ""}
+                </span>
+              </>
+            )}
+          </span>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              cycleSpeed();
+            }}
+            aria-label={`Playback speed ${speed}x`}
+            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition active:scale-90 ${
+              speed > 1
+                ? mine
+                  ? "bg-white text-[#2f2b24]"
+                  : dark
+                  ? "bg-[#f0ebe2] text-[#1c1d1a]"
+                  : "bg-[#2e2a23] text-white"
+                : mine
+                ? "bg-white/18 text-white hover:bg-white/28"
+                : dark
+                ? "bg-white/10 text-[#ebe5d9] hover:bg-white/18"
+                : "bg-black/[0.06] text-[#4e473b] hover:bg-black/10"
+            }`}
+          >
+            {speed}×
+          </button>
         </div>
       </div>
     </div>

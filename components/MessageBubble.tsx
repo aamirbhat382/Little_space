@@ -23,9 +23,14 @@ import {
   Video,
 } from "lucide-react";
 import { EncryptedAudio } from "@/components/EncryptedAudio";
+import { EncryptedFile } from "@/components/EncryptedFile";
 import { EncryptedImage } from "@/components/EncryptedImage";
+import { EncryptedVideo } from "@/components/EncryptedVideo";
+import { StickerArt } from "@/components/StickerArt";
 import type { ChatTheme } from "@/lib/chat-themes";
-import type { ChatMessage, MediaAttachment, ReplyRef, Role } from "@/lib/types";
+import { formatStickerPreview, parseStickerToken } from "@/lib/emoji-stickers";
+import { formatTime12h } from "@/lib/format-time";
+import type { ChatFontSize, ChatMessage, MediaAttachment, ReplyRef, Role } from "@/lib/types";
 
 const QUICK_REACTIONS = ["❤️", "🥰", "😂", "🥹", "👍"];
 
@@ -63,8 +68,18 @@ function previewForReply(message: ChatMessage): string {
   if (message.msgType === "image") {
     return message.media?.viewOnce ? "View-once photo" : message.text || "Photo";
   }
-  if (message.msgType === "audio") return "Voice note";
-  return message.text.slice(0, 80);
+  if (message.msgType === "video") {
+    if (message.media?.viewOnce) return "View-once video";
+    if (message.media?.isRound) return "Video note";
+    return message.text || "Video";
+  }
+  if (message.msgType === "audio") {
+    return message.media?.viewOnce ? "View-once voice note" : "Voice note";
+  }
+  if (message.msgType === "file") {
+    return message.media?.fileName || "File";
+  }
+  return formatStickerPreview(message.text).slice(0, 80);
 }
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>]+|www\.[^\s<>]+)/gi;
@@ -133,11 +148,16 @@ interface MessageBubbleProps {
   menuOpen: boolean;
   highlighted?: boolean;
   isPinned?: boolean;
+  fontSize?: ChatFontSize;
+  uploadProgress?: number;
   cachedMediaUrl?: string;
   onCacheMediaUrl: (mediaId: string, url: string) => void;
   onPreviewImage: (url: string, attachment?: MediaAttachment) => void;
   onOpenViewOnce: (msg: ChatMessage) => void;
+  onMarkViewOncePlayed?: (msg: ChatMessage) => void;
   onSaveImage: (msg: ChatMessage, cachedUrl?: string) => void;
+  onSaveVideo?: (url: string, attachment: MediaAttachment) => void;
+  onFileDownloaded?: (fileName: string) => void;
   onReply: (ref: ReplyRef) => void;
   onJumpToMessage?: (messageId: string) => void;
   onEdit: (msg: ChatMessage) => void;
@@ -163,11 +183,16 @@ export const MessageBubble = memo(function MessageBubble({
   menuOpen,
   highlighted = false,
   isPinned = false,
+  fontSize = "normal",
+  uploadProgress,
   cachedMediaUrl,
   onCacheMediaUrl,
   onPreviewImage,
   onOpenViewOnce,
+  onMarkViewOncePlayed,
   onSaveImage,
+  onSaveVideo,
+  onFileDownloaded,
   onReply,
   onJumpToMessage,
   onEdit,
@@ -180,7 +205,9 @@ export const MessageBubble = memo(function MessageBubble({
 }: MessageBubbleProps) {
   const mine = message.sender === myRole;
   const [swipeX, setSwipeX] = useState(0);
+  const [copiedFlash, setCopiedFlash] = useState(false);
   const swipeXRef = useRef(0);
+  const swipeHapticRef = useRef(false);
   const touchStartRef = useRef<{ x: number; y: number; swiping: boolean } | null>(
     null
   );
@@ -227,11 +254,7 @@ export const MessageBubble = memo(function MessageBubble({
             )}
             <span className="font-medium">{message.text}</span>
             <span className={`tabular-nums ${mutedClass}`}>
-              ·{" "}
-              {new Date(message.createdAt).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              · {formatTime12h(message.createdAt)}
             </span>
           </span>
         </div>
@@ -251,6 +274,7 @@ export const MessageBubble = memo(function MessageBubble({
     const t = e.touches[0];
     if (!t) return;
     touchStartRef.current = { x: t.clientX, y: t.clientY, swiping: false };
+    swipeHapticRef.current = false;
     longPressedRef.current = false;
     clearLongPressTimer();
     longPressTimerRef.current = window.setTimeout(() => {
@@ -275,7 +299,9 @@ export const MessageBubble = memo(function MessageBubble({
     }
 
     if (!start.swiping) {
-      if (dx > 12 && dx > dy * 1.4) {
+      // Swipe right on incoming messages, swipe left on own messages
+      const validDirection = mine ? dx < -10 : dx > 10;
+      if (validDirection && Math.abs(dx) > dy * 1.3) {
         start.swiping = true;
       } else if (dy > 12) {
         touchStartRef.current = null;
@@ -283,19 +309,28 @@ export const MessageBubble = memo(function MessageBubble({
       }
     }
 
-    if (start.swiping && dx > 0) {
-      const nextX = Math.min(54, dx * 0.7);
-      swipeXRef.current = nextX;
-      setSwipeX(nextX);
+    if (start.swiping) {
+      const clamped = mine
+        ? Math.max(-62, Math.min(0, dx * 0.72))
+        : Math.min(62, Math.max(0, dx * 0.72));
+      swipeXRef.current = clamped;
+      setSwipeX(clamped);
+      if (Math.abs(clamped) >= 42 && !swipeHapticRef.current) {
+        swipeHapticRef.current = true;
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(8);
+        }
+      }
     }
   };
 
   const handleTouchEnd = () => {
     clearLongPressTimer();
-    if (swipeXRef.current >= 40) {
+    if (Math.abs(swipeXRef.current) >= 42) {
       triggerReply();
     }
     touchStartRef.current = null;
+    swipeHapticRef.current = false;
     swipeXRef.current = 0;
     setSwipeX(0);
   };
@@ -314,9 +349,16 @@ export const MessageBubble = memo(function MessageBubble({
     }
   };
 
-  const jumbo = message.msgType === "text" && isJumboEmoji(message.text);
+  const sticker =
+    message.msgType === "text" ? parseStickerToken(message.text) : null;
+  const jumbo = !sticker && message.msgType === "text" && isJumboEmoji(message.text);
+  const isRoundFrameless =
+    message.msgType === "video" &&
+    Boolean(message.media?.isRound) &&
+    !(message.media?.viewOnce && (message.viewedOnceAt || mine));
+  const frameless = jumbo || Boolean(sticker) || isRoundFrameless;
   const linkPreview =
-    message.msgType === "text" && !jumbo && message.text
+    !sticker && message.msgType === "text" && !jumbo && message.text
       ? extractFirstUrl(message.text)
       : null;
   const reactionEntries = message.reactions
@@ -378,11 +420,23 @@ export const MessageBubble = memo(function MessageBubble({
           mine ? "justify-end" : "justify-start"
         } ${reactionEntries.length > 0 ? "mb-2.5" : ""}`}
       >
-        {swipeX > 10 && (
+        {Math.abs(swipeX) > 10 && (
           <span
-            style={{ opacity: Math.min(1, swipeX / 40) }}
-            className={`absolute left-1 top-1/2 -translate-y-1/2 rounded-full p-2 shadow-sm ${
-              dark ? "bg-[#2e2f2b] text-[#eee9df]" : "bg-[#fffdf9] text-[#4e473b]"
+            style={{
+              opacity: Math.min(1, Math.abs(swipeX) / 42),
+              transform: `translateY(-50%) scale(${Math.min(
+                1.08,
+                0.78 + Math.abs(swipeX) / 140
+              )})`,
+            }}
+            className={`pointer-events-none absolute top-1/2 flex h-8 w-8 items-center justify-center rounded-full shadow-md transition-colors ${
+              mine ? "right-1" : "left-1"
+            } ${
+              Math.abs(swipeX) >= 42
+                ? `${theme.accentBg} text-white`
+                : dark
+                ? "bg-[#2e2f2b] text-[#eee9df]"
+                : "bg-[#fffdf9] text-[#4e473b]"
             }`}
           >
             <Reply size={14} />
@@ -393,7 +447,7 @@ export const MessageBubble = memo(function MessageBubble({
 
         <div
           style={
-            swipeX > 0
+            swipeX !== 0
               ? { transform: `translateX(${swipeX}px)` }
               : undefined
           }
@@ -404,13 +458,13 @@ export const MessageBubble = memo(function MessageBubble({
             onToggleMenu(menuOpen ? null : message.id);
           }}
           className={`relative max-w-[82%] select-none sm:max-w-[74%] sm:select-text ${bubbleRadius} ${
-            jumbo
+            frameless
               ? "px-1 py-0.5"
               : `px-4 py-2.5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.08)]`
           } ${swipeX === 0 ? "transition-transform duration-150" : ""} ${
             highlighted ? "ring-2 ring-amber-400/85 ring-offset-2 ring-offset-transparent" : ""
           } ${
-            jumbo
+            frameless
               ? "bg-transparent"
               : mine
               ? dark
@@ -499,25 +553,124 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           )}
 
+          {message.msgType === "video" && message.media && (
+            <div className={isRoundFrameless ? "mb-0.5" : "mb-1.5"}>
+              {message.media.viewOnce && message.viewedOnceAt ? (
+                <div
+                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs italic opacity-80 ${
+                    mine
+                      ? "bg-white/15 text-white"
+                      : dark
+                      ? "bg-black/25 text-[#aaa79e]"
+                      : "bg-black/5 text-[#787266]"
+                  }`}
+                >
+                  <EyeOff size={14} />
+                  <span>Opened</span>
+                </div>
+              ) : message.media.viewOnce && mine ? (
+                <div className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs font-medium text-white">
+                  <EyeOff size={14} />
+                  <span>
+                    {message.media.isRound ? "Video note" : "Video"} · View once
+                  </span>
+                </div>
+              ) : (
+                <EncryptedVideo
+                  code={code}
+                  attachment={message.media}
+                  cachedUrl={cachedMediaUrl}
+                  sending={message.status === "sending"}
+                  uploadProgress={uploadProgress}
+                  deleteAfterLocalSave={!mine}
+                  onCacheUrl={onCacheMediaUrl}
+                  onSaveVideo={message.media.viewOnce ? undefined : onSaveVideo}
+                  onViewOnceFinished={
+                    message.media.viewOnce && !mine
+                      ? () => onMarkViewOncePlayed?.(message)
+                      : undefined
+                  }
+                  mine={mine}
+                  dark={dark}
+                />
+              )}
+            </div>
+          )}
+
           {message.msgType === "audio" && message.media && (
             <div className="mb-1">
-              <EncryptedAudio
+              {message.media.viewOnce && message.viewedOnceAt ? (
+                <div
+                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs italic opacity-80 ${
+                    mine
+                      ? "bg-white/15 text-white"
+                      : dark
+                      ? "bg-black/25 text-[#aaa79e]"
+                      : "bg-black/5 text-[#787266]"
+                  }`}
+                >
+                  <EyeOff size={14} />
+                  <span>Listened</span>
+                </div>
+              ) : message.media.viewOnce && mine ? (
+                <div className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs font-medium text-white">
+                  <EyeOff size={14} />
+                  <span>Voice note · View once</span>
+                </div>
+              ) : (
+                <EncryptedAudio
+                  code={code}
+                  attachment={message.media}
+                  cachedUrl={cachedMediaUrl}
+                  deleteAfterLocalSave={!mine}
+                  onCacheUrl={onCacheMediaUrl}
+                  onViewOnceFinished={
+                    message.media.viewOnce && !mine
+                      ? () => onMarkViewOncePlayed?.(message)
+                      : undefined
+                  }
+                  mine={mine}
+                  dark={dark}
+                />
+              )}
+            </div>
+          )}
+
+          {message.msgType === "file" && message.media && (
+            <div className="mb-1">
+              <EncryptedFile
                 code={code}
                 attachment={message.media}
                 cachedUrl={cachedMediaUrl}
+                sending={message.status === "sending"}
+                uploadProgress={uploadProgress}
                 deleteAfterLocalSave={!mine}
                 onCacheUrl={onCacheMediaUrl}
+                onDownloaded={onFileDownloaded}
                 mine={mine}
                 dark={dark}
               />
             </div>
           )}
 
-          {message.text && !(message.msgType === "image" && message.media?.viewOnce) && (
+          {sticker && (
+            <div className="py-0.5">
+              <StickerArt sticker={sticker} dark={dark} size="lg" />
+            </div>
+          )}
+
+          {!sticker &&
+            message.text &&
+            !(message.msgType === "image" && message.media?.viewOnce) &&
+            !(message.msgType === "video" && message.media?.viewOnce) && (
             <p
               className={`whitespace-pre-wrap break-words ${
                 jumbo
                   ? "text-4xl leading-snug"
+                  : fontSize === "compact"
+                  ? "text-[13.5px] leading-[1.44]"
+                  : fontSize === "cozy"
+                  ? "text-[16px] leading-[1.52]"
                   : "text-[14.5px] leading-[1.48]"
               }`}
             >
@@ -553,7 +706,7 @@ export const MessageBubble = memo(function MessageBubble({
 
           <div
             className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] tabular-nums ${
-              jumbo
+              frameless
                 ? mutedClass
                 : mine
                 ? "text-white/75"
@@ -578,12 +731,7 @@ export const MessageBubble = memo(function MessageBubble({
             {Boolean(message.expiresAt) && (
               <Timer size={10} className="opacity-75" aria-label="Disappearing message" />
             )}
-            <span>
-              {new Date(message.createdAt).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
+            <span>{formatTime12h(message.createdAt)}</span>
             {mine && message.status === "sending" && (
               <Clock size={11} aria-label="Sending" />
             )}
@@ -596,7 +744,7 @@ export const MessageBubble = memo(function MessageBubble({
             {mine && message.status === "read" && (
               <CheckCheck
                 size={12}
-                className={jumbo ? "text-sky-500" : "text-sky-300"}
+                className={frameless ? "text-sky-500" : "text-sky-300"}
                 aria-label="Read"
               />
             )}
@@ -647,131 +795,216 @@ export const MessageBubble = memo(function MessageBubble({
       </div>
 
       {menuOpen && (
-        <div
-          className={`ls-menu-pop mt-1.5 flex ${
-            mine ? "justify-end" : "justify-start"
-          }`}
-        >
+        <>
           <div
-            className={`inline-flex flex-wrap items-center gap-1 rounded-2xl border px-2.5 py-1.5 shadow-lg backdrop-blur-xl ${
-              dark
-                ? "border-[#3a3b35] bg-[#222320]/95 text-[#eee9df]"
-                : "border-[#e3dbce] bg-[#fffdf9]/95 text-[#24211b]"
+            aria-hidden="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMenu(null);
+            }}
+            className="fixed inset-0 z-30"
+          />
+          <div
+            className={`ls-menu-pop relative z-40 mt-1.5 flex flex-col gap-1.5 ${
+              mine ? "items-end" : "items-start"
             }`}
           >
-            {QUICK_REACTIONS.map((emoji) => {
-              const active = message.reactions?.[myRole] === emoji;
-              return (
+            <div
+              className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-lg backdrop-blur-xl ${
+                dark
+                  ? "border-[#3a3b35] bg-[#222320]/95 text-[#eee9df]"
+                  : "border-[#e3dbce] bg-[#fffdf9]/95 text-[#24211b]"
+              }`}
+            >
+              {QUICK_REACTIONS.map((emoji) => {
+                const active = message.reactions?.[myRole] === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      onReact(message.id, emoji);
+                      onToggleMenu(null);
+                    }}
+                    aria-label={`React ${emoji}`}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full text-[17px] transition-transform hover:scale-110 active:scale-90 ${
+                      active
+                        ? dark
+                          ? "bg-white/15"
+                          : "bg-[#ebe3d6]"
+                        : "hover:bg-black/5"
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-lg backdrop-blur-xl ${
+                dark
+                  ? "border-[#3a3b35] bg-[#222320]/95 text-[#eee9df]"
+                  : "border-[#e3dbce] bg-[#fffdf9]/95 text-[#24211b]"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  triggerReply();
+                  onToggleMenu(null);
+                }}
+                aria-label="Reply"
+                title="Reply"
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                  dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                }`}
+              >
+                <Reply size={15} />
+              </button>
+
+              {message.text && !sticker && (
                 <button
-                  key={emoji}
                   type="button"
                   onClick={() => {
-                    onReact(message.id, emoji);
+                    void navigator.clipboard?.writeText(message.text).catch(() => undefined);
+                    setCopiedFlash(true);
+                    window.setTimeout(() => {
+                      setCopiedFlash(false);
+                      onToggleMenu(null);
+                    }, 360);
+                  }}
+                  aria-label="Copy"
+                  title="Copy"
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                    dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                  }`}
+                >
+                  {copiedFlash ? (
+                    <Check size={15} className="text-emerald-500" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                </button>
+              )}
+
+              {mine && !sticker && (message.msgType === "text" || message.msgType === "image") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onEdit(message);
                     onToggleMenu(null);
                   }}
-                  aria-label={`React ${emoji}`}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full text-base transition-transform hover:scale-110 active:scale-90 ${
-                    active
+                  aria-label="Edit"
+                  title="Edit"
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                    dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                  }`}
+                >
+                  <Pencil size={14} />
+                </button>
+              )}
+
+              {message.msgType === "image" &&
+                message.media &&
+                !message.media.viewOnce && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveImage(message, cachedMediaUrl);
+                      onToggleMenu(null);
+                    }}
+                    aria-label="Save photo"
+                    title="Save photo"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                      dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                    }`}
+                  >
+                    <Download size={14} />
+                  </button>
+                )}
+
+              {message.msgType === "video" &&
+                message.media &&
+                !message.media.viewOnce &&
+                cachedMediaUrl &&
+                onSaveVideo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveVideo(cachedMediaUrl, message.media!);
+                      onToggleMenu(null);
+                    }}
+                    aria-label="Save video"
+                    title="Save video"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                      dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                    }`}
+                  >
+                    <Download size={14} />
+                  </button>
+                )}
+
+              {onPin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPin(message);
+                    onToggleMenu(null);
+                  }}
+                  aria-label={isPinned ? "Unpin" : "Pin"}
+                  title={isPinned ? "Unpin" : "Pin"}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                    isPinned
                       ? dark
-                        ? "bg-white/15"
-                        : "bg-[#ebe3d6]"
+                        ? "bg-white/12 text-amber-300"
+                        : "bg-amber-500/12 text-amber-700"
+                      : dark
+                      ? "hover:bg-white/10"
                       : "hover:bg-black/5"
                   }`}
                 >
-                  {emoji}
+                  <Pin size={14} className={isPinned ? "fill-current" : ""} />
                 </button>
-              );
-            })}
-            <span className="mx-0.5 h-5 w-px bg-current opacity-15" />
-            <button
-              type="button"
-              onClick={() => {
-                triggerReply();
-                onToggleMenu(null);
-              }}
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
-            >
-              <Reply size={12} /> Reply
-            </button>
-            {message.text && (
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(message.text).catch(() => undefined);
-                  onToggleMenu(null);
-                }}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
-              >
-                <Copy size={12} /> Copy
-              </button>
-            )}
-            {mine && (message.msgType === "text" || message.msgType === "image") && (
-              <button
-                type="button"
-                onClick={() => {
-                  onEdit(message);
-                  onToggleMenu(null);
-                }}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
-              >
-                <Pencil size={12} /> Edit
-              </button>
-            )}
-            {message.msgType === "image" &&
-              message.media &&
-              !message.media.viewOnce && (
+              )}
+
+              {onToggleStar && (
                 <button
                   type="button"
                   onClick={() => {
-                    onSaveImage(message, cachedMediaUrl);
+                    onToggleStar(message);
                     onToggleMenu(null);
                   }}
-                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
+                  aria-label={message.starred ? "Remove star" : "Star"}
+                  title={message.starred ? "Remove star" : "Star"}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-90 ${
+                    dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                  }`}
                 >
-                  <Download size={12} /> Save
+                  <Star
+                    size={14}
+                    className={message.starred ? "fill-amber-400 text-amber-400" : ""}
+                  />
                 </button>
               )}
-            {onPin && (
+
+              <span className="mx-0.5 h-4 w-px bg-current opacity-15" />
+
               <button
                 type="button"
                 onClick={() => {
-                  onPin(message);
+                  onUnsend(message);
                   onToggleMenu(null);
                 }}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
+                aria-label={mine ? "Unsend" : "Delete"}
+                title={mine ? "Unsend" : "Delete"}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-red-500 transition hover:bg-red-500/12 active:scale-90"
               >
-                <Pin size={12} className={isPinned ? "fill-current" : ""} />
-                <span>{isPinned ? "Unpin" : "Pin"}</span>
+                <Trash2 size={14} />
               </button>
-            )}
-            {onToggleStar && (
-              <button
-                type="button"
-                onClick={() => {
-                  onToggleStar(message);
-                  onToggleMenu(null);
-                }}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5"
-              >
-                <Star
-                  size={12}
-                  className={message.starred ? "fill-amber-400 text-amber-400" : ""}
-                />
-                <span>{message.starred ? "Saved" : "Star"}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                onUnsend(message);
-                onToggleMenu(null);
-              }}
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-red-500 hover:bg-red-500/10"
-            >
-              <Trash2 size={12} /> {mine ? "Unsend" : "Delete"}
-            </button>
+            </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );

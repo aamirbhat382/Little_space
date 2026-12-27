@@ -1055,7 +1055,8 @@ export async function uploadEncryptedAudio(
   code: string,
   plainBytes: Uint8Array,
   mime: string,
-  durationSec: number
+  durationSec: number,
+  viewOnce?: boolean
 ): Promise<MediaAttachment> {
   const { roomId, authToken } = await roomCredentials(code);
   const mediaId = crypto.randomUUID();
@@ -1080,7 +1081,166 @@ export async function uploadEncryptedAudio(
     throw new Error(errBody?.error || "Could not upload voice note");
   }
 
-  return { mediaId, iv, mime, durationSec };
+  return {
+    mediaId,
+    iv,
+    mime,
+    durationSec,
+    viewOnce: viewOnce || undefined,
+  };
+}
+
+export const VIDEO_CHUNK_BYTES = 2_800_000;
+export const MAX_ENCRYPTED_VIDEO_BYTES = 34 * 1024 * 1024; // ~34 MB (12 chunks × 2.8 MB)
+
+export async function uploadEncryptedVideo(
+  code: string,
+  plainBytes: Uint8Array,
+  mime: string,
+  durationSec: number,
+  width?: number,
+  height?: number,
+  onProgress?: (percent: number) => void,
+  presetMediaId?: string,
+  opts?: { isRound?: boolean; viewOnce?: boolean }
+): Promise<MediaAttachment> {
+  if (plainBytes.byteLength === 0 || plainBytes.byteLength > MAX_ENCRYPTED_VIDEO_BYTES) {
+    throw new Error("Video must be smaller than 34 MB");
+  }
+  const { roomId, authToken } = await roomCredentials(code);
+  const mediaId = presetMediaId || crypto.randomUUID();
+  const totalChunks = Math.ceil(plainBytes.byteLength / VIDEO_CHUNK_BYTES);
+  const chunkIds: string[] = [];
+  const chunkIvs: string[] = [];
+
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * VIDEO_CHUNK_BYTES;
+    const end = Math.min(plainBytes.byteLength, start + VIDEO_CHUNK_BYTES);
+    const slice = plainBytes.slice(start, end);
+    const chunkId = totalChunks === 1 ? mediaId : crypto.randomUUID();
+    const { iv, encrypted } = await encryptBytes(code, slice);
+
+    await saveEncryptedMediaLocal(chunkId, encrypted).catch(() => undefined);
+
+    const body = new Uint8Array(encrypted.byteLength);
+    body.set(encrypted);
+    const response = await fetchWithRetry(
+      "/api/media",
+      {
+        method: "POST",
+        headers: {
+          "x-room-id": roomId,
+          Authorization: `Bearer ${authToken}`,
+          "x-media-id": chunkId,
+          "Content-Type": "application/octet-stream",
+        },
+        body: body.buffer,
+      },
+      2,
+      30000
+    );
+
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => null);
+      throw new Error(errBody?.error || "Could not upload video chunk");
+    }
+
+    chunkIds.push(chunkId);
+    chunkIvs.push(iv);
+    onProgress?.(Math.round(((i + 1) / totalChunks) * 100));
+  }
+
+  return {
+    mediaId,
+    iv: chunkIvs[0],
+    mime: mime || "video/mp4",
+    width,
+    height,
+    durationSec,
+    sizeBytes: plainBytes.byteLength,
+    chunkIds: totalChunks > 1 ? chunkIds : undefined,
+    chunkIvs: totalChunks > 1 ? chunkIvs : undefined,
+    isRound: opts?.isRound || undefined,
+    viewOnce: opts?.viewOnce || undefined,
+  };
+}
+
+export const MAX_ENCRYPTED_FILE_BYTES = 34 * 1024 * 1024; // ~34 MB (12 chunks × 2.8 MB)
+
+function sanitizeFileName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\r\n\t\0]/g, "")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .trim();
+  return (cleaned || "shared-file").slice(0, 120);
+}
+
+export async function uploadEncryptedFile(
+  code: string,
+  plainBytes: Uint8Array,
+  mime: string,
+  fileName: string,
+  onProgress?: (percent: number) => void,
+  presetMediaId?: string
+): Promise<MediaAttachment> {
+  if (
+    plainBytes.byteLength === 0 ||
+    plainBytes.byteLength > MAX_ENCRYPTED_FILE_BYTES
+  ) {
+    throw new Error("File must be between 1 byte and 34 MB");
+  }
+  const { roomId, authToken } = await roomCredentials(code);
+  const mediaId = presetMediaId || crypto.randomUUID();
+  const totalChunks = Math.ceil(plainBytes.byteLength / VIDEO_CHUNK_BYTES);
+  const chunkIds: string[] = [];
+  const chunkIvs: string[] = [];
+
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * VIDEO_CHUNK_BYTES;
+    const end = Math.min(plainBytes.byteLength, start + VIDEO_CHUNK_BYTES);
+    const slice = plainBytes.slice(start, end);
+    const chunkId = totalChunks === 1 ? mediaId : crypto.randomUUID();
+    const { iv, encrypted } = await encryptBytes(code, slice);
+
+    await saveEncryptedMediaLocal(chunkId, encrypted).catch(() => undefined);
+
+    const body = new Uint8Array(encrypted.byteLength);
+    body.set(encrypted);
+    const response = await fetchWithRetry(
+      "/api/media",
+      {
+        method: "POST",
+        headers: {
+          "x-room-id": roomId,
+          Authorization: `Bearer ${authToken}`,
+          "x-media-id": chunkId,
+          "Content-Type": "application/octet-stream",
+        },
+        body: body.buffer,
+      },
+      2,
+      30000
+    );
+
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => null);
+      throw new Error(errBody?.error || "Could not upload file chunk");
+    }
+
+    chunkIds.push(chunkId);
+    chunkIvs.push(iv);
+    onProgress?.(Math.round(((i + 1) / totalChunks) * 100));
+  }
+
+  return {
+    mediaId,
+    iv: chunkIvs[0],
+    mime: mime || "application/octet-stream",
+    fileName: sanitizeFileName(fileName),
+    sizeBytes: plainBytes.byteLength,
+    chunkIds: totalChunks > 1 ? chunkIds : undefined,
+    chunkIvs: totalChunks > 1 ? chunkIvs : undefined,
+  };
 }
 
 export async function deleteMediaOnServer(
@@ -1097,54 +1257,76 @@ export async function deleteMediaOnServer(
   }).catch(() => undefined);
 }
 
+export async function deleteAttachmentMediaOnServer(
+  code: string,
+  attachment?: MediaAttachment
+): Promise<void> {
+  if (!attachment) return;
+  const ids = attachment.chunkIds?.length
+    ? attachment.chunkIds
+    : [attachment.mediaId];
+  await Promise.all(ids.map((id) => deleteMediaOnServer(code, id)));
+}
+
 export async function downloadEncryptedMediaUrl(
   code: string,
   attachment: MediaAttachment,
-  deleteAfterLocalSave = false
+  deleteAfterLocalSave = false,
+  onProgress?: (percent: number) => void
 ): Promise<string> {
-  const localEncrypted = await loadEncryptedMediaLocal(attachment.mediaId).catch(
-    () => null
-  );
-  if (localEncrypted) {
-    const plain = await decryptBytes(code, attachment.iv, localEncrypted);
-    const copy = new Uint8Array(plain.byteLength);
-    copy.set(plain);
-    const blob = new Blob([copy.buffer], {
-      type: attachment.mime || "application/octet-stream",
-    });
-    return URL.createObjectURL(blob);
-  }
+  const chunkIds = attachment.chunkIds?.length
+    ? attachment.chunkIds
+    : [attachment.mediaId];
+  const chunkIvs = attachment.chunkIvs?.length
+    ? attachment.chunkIvs
+    : [attachment.iv];
 
   const { roomId, authToken } = await roomCredentials(code);
-  const response = await fetch(
-    `/api/media?mediaId=${encodeURIComponent(attachment.mediaId)}`,
-    {
-      headers: {
-        "x-room-id": roomId,
-        Authorization: `Bearer ${authToken}`,
-      },
+  const plainParts: BlobPart[] = [];
+
+  for (let i = 0; i < chunkIds.length; i++) {
+    const cid = chunkIds[i];
+    const civ = chunkIvs[i] || attachment.iv;
+    const localEncrypted = await loadEncryptedMediaLocal(cid).catch(() => null);
+
+    let encrypted: Uint8Array;
+    if (localEncrypted) {
+      encrypted = localEncrypted;
+    } else {
+      const response = await fetch(
+        `/api/media?mediaId=${encodeURIComponent(cid)}`,
+        {
+          headers: {
+            "x-room-id": roomId,
+            Authorization: `Bearer ${authToken}`,
+          },
+        }
+      );
+      if (!response.ok) {
+        throw new Error("Could not load media");
+      }
+      encrypted = new Uint8Array(await response.arrayBuffer());
+
+      let savedLocally = false;
+      try {
+        await saveEncryptedMediaLocal(cid, encrypted);
+        savedLocally = true;
+      } catch {
+        savedLocally = false;
+      }
+      if (savedLocally && deleteAfterLocalSave) {
+        void deleteMediaOnServer(code, cid);
+      }
     }
-  );
-  if (!response.ok) {
-    throw new Error("Could not load media");
-  }
-  const encrypted = new Uint8Array(await response.arrayBuffer());
-  const plain = await decryptBytes(code, attachment.iv, encrypted);
 
-  let savedLocally = false;
-  try {
-    await saveEncryptedMediaLocal(attachment.mediaId, encrypted);
-    savedLocally = true;
-  } catch {
-    savedLocally = false;
-  }
-  if (savedLocally && deleteAfterLocalSave) {
-    void deleteMediaOnServer(code, attachment.mediaId);
+    const plain = await decryptBytes(code, civ, encrypted);
+    const copy = new Uint8Array(plain.byteLength);
+    copy.set(plain);
+    plainParts.push(copy.buffer);
+    onProgress?.(Math.round(((i + 1) / chunkIds.length) * 100));
   }
 
-  const copy = new Uint8Array(plain.byteLength);
-  copy.set(plain);
-  const blob = new Blob([copy.buffer], {
+  const blob = new Blob(plainParts, {
     type: attachment.mime || "application/octet-stream",
   });
   return URL.createObjectURL(blob);

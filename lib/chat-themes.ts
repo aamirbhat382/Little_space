@@ -3,7 +3,10 @@ export type ChatThemeId =
   | "rose-clay"
   | "sage-garden"
   | "twilight-blue"
-  | "midnight-cocoa";
+  | "midnight-cocoa"
+  | "ocean-mist"
+  | "lavender-dusk"
+  | "obsidian-gold";
 
 export interface ChatTheme {
   id: ChatThemeId;
@@ -126,6 +129,66 @@ export const CHAT_THEMES: ChatTheme[] = [
     avatarBg: "bg-[#ede0d6] dark:bg-[#3d2f27]",
     avatarText: "text-[#734f3b] dark:text-[#e9c8b4]",
     ringAccent: "focus-visible:ring-[#734f3b]/40",
+  },
+  {
+    id: "ocean-mist",
+    name: "Ocean Mist",
+    swatch: "#2f6b73",
+    swatchSoft: "#d7eaec",
+    lightBg: "bg-[#eaf3f4]",
+    darkBg: "bg-[#11191b]",
+    panelLight: "bg-[#f9fdfd]/90 border-[#cde0e3]",
+    panelDark: "bg-[#192427]/90 border-[#2b3c41]",
+    myBubbleLight: "bg-gradient-to-br from-[#357780] to-[#265b63] text-white",
+    myBubbleDark: "bg-gradient-to-br from-[#3b838c] to-[#29636b] text-white",
+    partnerBubbleLight: "border border-[#d2e2e4] bg-[#f9fdfd] text-[#182729]",
+    partnerBubbleDark: "border border-[#314449] bg-[#212f33] text-[#e7f1f2]",
+    accentBg: "bg-[#2f6b73] hover:bg-[#265a61] text-white",
+    accentText: "text-[#2f6b73] dark:text-[#9cd0d7]",
+    accentBorder: "border-[#2f6b73]",
+    avatarBg: "bg-[#d7eaec] dark:bg-[#233a3e]",
+    avatarText: "text-[#2f6b73] dark:text-[#b4dce2]",
+    ringAccent: "focus-visible:ring-[#2f6b73]/40",
+  },
+  {
+    id: "lavender-dusk",
+    name: "Lavender Dusk",
+    swatch: "#695484",
+    swatchSoft: "#e7e0f0",
+    lightBg: "bg-[#f3eff8]",
+    darkBg: "bg-[#17131d]",
+    panelLight: "bg-[#fcfaff]/90 border-[#dfd6eb]",
+    panelDark: "bg-[#231d2b]/90 border-[#3b3048]",
+    myBubbleLight: "bg-gradient-to-br from-[#735c90] to-[#5b4774] text-white",
+    myBubbleDark: "bg-gradient-to-br from-[#7b6399] to-[#604b7a] text-white",
+    partnerBubbleLight: "border border-[#e3dbee] bg-[#fcfaff] text-[#241d2d]",
+    partnerBubbleDark: "border border-[#433753] bg-[#2c2536] text-[#efeaf5]",
+    accentBg: "bg-[#695484] hover:bg-[#594670] text-white",
+    accentText: "text-[#695484] dark:text-[#cbb9e3]",
+    accentBorder: "border-[#695484]",
+    avatarBg: "bg-[#e7e0f0] dark:bg-[#372b47]",
+    avatarText: "text-[#695484] dark:text-[#d8c9eb]",
+    ringAccent: "focus-visible:ring-[#695484]/40",
+  },
+  {
+    id: "obsidian-gold",
+    name: "Champagne Ink",
+    swatch: "#8f6f3e",
+    swatchSoft: "#eee5d3",
+    lightBg: "bg-[#f6f3ec]",
+    darkBg: "bg-[#111110]",
+    panelLight: "bg-[#fffefa]/92 border-[#e3dac7]",
+    panelDark: "bg-[#1b1a18]/92 border-[#33302a]",
+    myBubbleLight: "bg-gradient-to-br from-[#35322c] to-[#1e1d19] text-[#faf4e8]",
+    myBubbleDark: "bg-gradient-to-br from-[#9e7c46] to-[#7f6234] text-[#fffdf8]",
+    partnerBubbleLight: "border border-[#e5dcc9] bg-[#fffefa] text-[#23201a]",
+    partnerBubbleDark: "border border-[#38342c] bg-[#23221f] text-[#f2ece0]",
+    accentBg: "bg-[#8f6f3e] hover:bg-[#7b5f34] text-white",
+    accentText: "text-[#8f6f3e] dark:text-[#e2c693]",
+    accentBorder: "border-[#8f6f3e]",
+    avatarBg: "bg-[#eee5d3] dark:bg-[#362e20]",
+    avatarText: "text-[#8f6f3e] dark:text-[#ebd2a4]",
+    ringAccent: "focus-visible:ring-[#8f6f3e]/40",
   },
 ];
 
