@@ -115,14 +115,18 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
       ref={containerRef}
       role="dialog"
       aria-label="Emoji picker"
-      className={`mb-2 rounded-2xl border p-3 shadow-lg transition-all ${
+      className={`ls-menu-pop mb-2 rounded-3xl border p-3 shadow-xl backdrop-blur-xl ${
         dark
-          ? "border-[#41413c] bg-[#2b2c29]/95 text-[#eee9df] backdrop-blur-md"
-          : "border-[#e5ddd0] bg-[#fffdf8]/95 text-[#292821] backdrop-blur-md"
+          ? "border-[#3a3b35] bg-[#222320]/95 text-[#eee9df]"
+          : "border-[#e3dbce] bg-[#fffdf9]/95 text-[#24211b]"
       }`}
     >
-      <div className="mb-2 flex items-center justify-between gap-1">
-        <div className="flex items-center gap-1 overflow-x-auto">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div
+          className={`flex items-center gap-0.5 overflow-x-auto rounded-xl p-0.5 ${
+            dark ? "bg-[#171816]" : "bg-[#f2ece2]"
+          }`}
+        >
           {tabs.map((tab) => {
             const selected = activeCategory.id === tab.id;
             return (
@@ -132,14 +136,14 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
                 onClick={() => setActiveTab(tab.id)}
                 title={tab.label}
                 aria-label={tab.label}
-                className={`flex touch-manipulation items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                className={`flex touch-manipulation items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs transition-all ${
                   selected
                     ? dark
-                      ? "bg-[#45453e] text-white"
-                      : "bg-[#efe9de] font-medium text-[#292821]"
+                      ? "bg-[#31322d] font-medium text-white shadow-sm"
+                      : "bg-white font-medium text-[#24211b] shadow-sm"
                     : dark
-                    ? "text-[#aaa79e] hover:bg-[#353631]"
-                    : "text-[#898477] hover:bg-[#f5f0e6]"
+                    ? "text-[#a49f94] hover:text-[#eee9df]"
+                    : "text-[#7d7567] hover:text-[#24211b]"
                 }`}
               >
                 <span>{tab.icon}</span>
@@ -152,23 +156,23 @@ export function EmojiPicker({ dark, onSelect, onClose }: EmojiPickerProps) {
           type="button"
           onClick={onClose}
           aria-label="Close emoji picker"
-          className={`rounded-lg p-1.5 ${
-            dark ? "text-[#aaa79e] hover:bg-[#353631]" : "text-[#898477] hover:bg-[#f5f0e6]"
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+            dark ? "text-[#a49f94] hover:bg-[#31322e]" : "text-[#7d7567] hover:bg-[#f0e9dd]"
           }`}
         >
           <X size={15} />
         </button>
       </div>
 
-      <div className="grid max-h-44 sm:max-h-48 grid-cols-8 gap-1 overflow-y-auto overscroll-contain pt-1">
+      <div className="ls-scroll grid max-h-44 grid-cols-8 gap-1 overflow-y-auto overscroll-contain pt-1 sm:max-h-48">
         {activeCategory.emojis.map((emoji, index) => (
           <button
             key={`${activeCategory.id}-${emoji}-${index}`}
             type="button"
             onClick={() => handlePick(emoji)}
             aria-label={`Insert ${emoji}`}
-            className={`flex h-10 w-full touch-manipulation items-center justify-center rounded-xl text-xl transition-transform active:scale-90 ${
-              dark ? "hover:bg-[#373832]" : "hover:bg-[#f3eee4]"
+            className={`flex h-10 w-full touch-manipulation items-center justify-center rounded-xl text-xl transition-transform hover:scale-110 active:scale-90 ${
+              dark ? "hover:bg-[#33342f]" : "hover:bg-[#f3ece2]"
             }`}
           >
             {emoji}

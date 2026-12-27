@@ -591,6 +591,7 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         chatWallpaper: "as-doodle",
         disappearAfterSec: 0,
         pushDisguisePreset: "default",
+        notificationSound: "chime",
       };
     }
     const parsed = JSON.parse(raw) as Partial<RoomPrefs>;
@@ -602,6 +603,9 @@ export function loadRoomPrefs(room: string): RoomPrefs {
       preset === "custom"
         ? preset
         : "default";
+    const sound = parsed.notificationSound;
+    const validSound =
+      sound === "bell" || sound === "none" ? sound : "chime";
     return {
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
       autoLockOnHide:
@@ -620,6 +624,13 @@ export function loadRoomPrefs(room: string): RoomPrefs {
         typeof parsed.pushCustomTitle === "string" ? parsed.pushCustomTitle : "",
       pushCustomBody:
         typeof parsed.pushCustomBody === "string" ? parsed.pushCustomBody : "",
+      partnerNickname:
+        typeof parsed.partnerNickname === "string"
+          ? parsed.partnerNickname.slice(0, 24)
+          : "",
+      notificationSound: validSound,
+      myBio:
+        typeof parsed.myBio === "string" ? parsed.myBio.slice(0, 120) : "",
     };
   } catch {
     return {
@@ -629,6 +640,7 @@ export function loadRoomPrefs(room: string): RoomPrefs {
       chatWallpaper: "as-doodle",
       disappearAfterSec: 0,
       pushDisguisePreset: "default",
+      notificationSound: "chime",
     };
   }
 }
@@ -683,22 +695,140 @@ export function savePartnerName(room: string, name: string): void {
   }
 }
 
+export function normalizeRomanticMeta(
+  raw: Partial<RomanticMeta> | null | undefined,
+  fallbackUpdatedAt = 0
+): RomanticMeta {
+  if (!raw || typeof raw !== "object") return { updatedAt: fallbackUpdatedAt };
+
+  const moods: RomanticMeta["moods"] = {};
+  if (raw.moods && typeof raw.moods === "object") {
+    for (const r of ["A", "B"] as const) {
+      const m = raw.moods[r];
+      if (m && typeof m.emoji === "string" && typeof m.label === "string") {
+        moods[r] = {
+          emoji: m.emoji.slice(0, 8),
+          label: m.label.slice(0, 32),
+          updatedAt: Number(m.updatedAt) || 0,
+        };
+      }
+    }
+  }
+
+  const bucketList = Array.isArray(raw.bucketList)
+    ? raw.bucketList
+        .filter((item) => item && typeof item.id === "string" && typeof item.text === "string")
+        .slice(0, 60)
+        .map((item) => ({
+          id: item.id,
+          text: item.text.slice(0, 140),
+          done: Boolean(item.done),
+          addedBy: item.addedBy === "B" ? ("B" as const) : ("A" as const),
+          createdAt: Number(item.createdAt) || 0,
+        }))
+    : undefined;
+
+  const sharedNotes = Array.isArray(raw.sharedNotes)
+    ? raw.sharedNotes
+        .filter((n) => n && typeof n.id === "string" && typeof n.body === "string")
+        .slice(0, 30)
+        .map((n) => ({
+          id: n.id,
+          title: typeof n.title === "string" ? n.title.slice(0, 60) : "",
+          body: n.body.slice(0, 500),
+          author: n.author === "B" ? ("B" as const) : ("A" as const),
+          updatedAt: Number(n.updatedAt) || 0,
+        }))
+    : undefined;
+
+  let dailyAnswers: RomanticMeta["dailyAnswers"];
+  if (
+    raw.dailyAnswers &&
+    typeof raw.dailyAnswers.dateKey === "string" &&
+    typeof raw.dailyAnswers.questionIndex === "number"
+  ) {
+    const ans: Partial<Record<"A" | "B", string>> = {};
+    if (typeof raw.dailyAnswers.answers?.A === "string") {
+      ans.A = raw.dailyAnswers.answers.A.slice(0, 280);
+    }
+    if (typeof raw.dailyAnswers.answers?.B === "string") {
+      ans.B = raw.dailyAnswers.answers.B.slice(0, 280);
+    }
+    dailyAnswers = {
+      dateKey: raw.dailyAnswers.dateKey,
+      questionIndex: raw.dailyAnswers.questionIndex,
+      answers: ans,
+    };
+  }
+
+  const capsuleNotes = Array.isArray(raw.capsuleNotes)
+    ? raw.capsuleNotes
+        .filter((c) => c && typeof c.id === "string" && typeof c.text === "string")
+        .slice(0, 20)
+        .map((c) => ({
+          id: c.id,
+          sender: c.sender === "B" ? ("B" as const) : ("A" as const),
+          text: c.text.slice(0, 400),
+          unlockAt: Number(c.unlockAt) || 0,
+          createdAt: Number(c.createdAt) || 0,
+        }))
+    : undefined;
+
+  const importantDates = Array.isArray(raw.importantDates)
+    ? raw.importantDates
+        .filter((d) => d && typeof d.id === "string" && typeof d.title === "string" && typeof d.date === "string")
+        .slice(0, 15)
+        .map((d) => ({
+          id: d.id,
+          title: d.title.slice(0, 48),
+          date: d.date,
+        }))
+    : undefined;
+
+  const milestones = Array.isArray(raw.milestones)
+    ? raw.milestones
+        .filter((m) => m && typeof m.id === "string" && typeof m.title === "string" && typeof m.date === "string")
+        .slice(0, 30)
+        .map((m) => ({
+          id: m.id,
+          title: m.title.slice(0, 60),
+          date: m.date,
+          note: typeof m.note === "string" ? m.note.slice(0, 240) : "",
+          author: m.author === "B" ? ("B" as const) : ("A" as const),
+          createdAt: Number(m.createdAt) || 0,
+        }))
+    : undefined;
+
+  return {
+    togetherSince:
+      typeof raw.togetherSince === "string" ? raw.togetherSince : "",
+    milestoneTitle:
+      typeof raw.milestoneTitle === "string" ? raw.milestoneTitle : "",
+    milestoneDate:
+      typeof raw.milestoneDate === "string" ? raw.milestoneDate : "",
+    pinnedNote: typeof raw.pinnedNote === "string" ? raw.pinnedNote : "",
+    pinnedMessageId:
+      typeof raw.pinnedMessageId === "string" ? raw.pinnedMessageId : undefined,
+    pinnedMessagePreview:
+      typeof raw.pinnedMessagePreview === "string"
+        ? raw.pinnedMessagePreview.slice(0, 120)
+        : undefined,
+    moods: Object.keys(moods).length > 0 ? moods : undefined,
+    bucketList,
+    sharedNotes,
+    dailyAnswers,
+    capsuleNotes,
+    importantDates,
+    milestones,
+    updatedAt: Number(raw.updatedAt) || fallbackUpdatedAt,
+  };
+}
+
 export function loadRomanticMeta(room: string): RomanticMeta {
   try {
     const raw = localStorage.getItem(`ls-romantic-${room}`);
     if (!raw) return { updatedAt: 0 };
-    const parsed = JSON.parse(raw) as Partial<RomanticMeta>;
-    return {
-      togetherSince:
-        typeof parsed.togetherSince === "string" ? parsed.togetherSince : "",
-      milestoneTitle:
-        typeof parsed.milestoneTitle === "string" ? parsed.milestoneTitle : "",
-      milestoneDate:
-        typeof parsed.milestoneDate === "string" ? parsed.milestoneDate : "",
-      pinnedNote:
-        typeof parsed.pinnedNote === "string" ? parsed.pinnedNote : "",
-      updatedAt: Number(parsed.updatedAt) || 0,
-    };
+    return normalizeRomanticMeta(JSON.parse(raw) as Partial<RomanticMeta>, 0);
   } catch {
     return { updatedAt: 0 };
   }

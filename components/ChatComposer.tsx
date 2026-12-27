@@ -144,7 +144,7 @@ export function ChatComposer({
 
   function autoResize(el: HTMLTextAreaElement) {
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }
 
   function syncSelection(el: HTMLTextAreaElement) {
@@ -170,7 +170,6 @@ export function ChatComposer({
     const trimmed = draft.trim();
     if (uploadingMedia) return;
     if (editingMessage) {
-      // Allow clearing caption on an image, require non-empty text for text messages
       if (editingMessage.msgType === "text" && !trimmed) return;
       setDraft("");
       setEmojiOpen(false);
@@ -353,45 +352,45 @@ export function ChatComposer({
   const ss = String(recSec % 60).padStart(2, "0");
 
   return (
-    <div className="shrink-0 pt-1">
+    <div className="shrink-0 pt-1.5">
       {pendingPhoto && (
         <div
-          className="fixed inset-0 z-50 flex flex-col justify-between bg-black/90 p-4 text-white"
+          className="fixed inset-0 z-50 flex flex-col justify-between bg-black/92 p-4 text-white backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           aria-label="Preview photo before sending"
         >
-          <div className="mx-auto flex w-full max-w-[540px] items-center justify-between">
+          <div className="mx-auto flex w-full max-w-[640px] items-center justify-between">
             <button
               type="button"
               onClick={cancelPendingPhoto}
               aria-label="Cancel photo"
-              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white transition hover:bg-white/22"
             >
               <X size={20} />
             </button>
-            <span className="text-sm font-medium">Preview photo</span>
+            <span className="font-display text-base font-medium">Preview photo</span>
             <label
               htmlFor={fileInputId}
               onPointerDown={onMediaPickerOpen}
-              className="cursor-pointer rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+              className="cursor-pointer rounded-full bg-white/12 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-white/22"
             >
-              Change
+              Replace
             </label>
           </div>
 
-          <div className="mx-auto flex min-h-0 w-full max-w-[540px] flex-1 items-center justify-center py-4">
+          <div className="mx-auto flex min-h-0 w-full max-w-[640px] flex-1 items-center justify-center py-4">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={pendingPhoto.previewUrl}
               alt="Photo preview before sending"
-              className="max-h-full max-w-full rounded-2xl object-contain"
+              className="max-h-full max-w-full rounded-2xl object-contain shadow-2xl"
             />
           </div>
 
-          <div className="mx-auto w-full max-w-[540px] space-y-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          <div className="mx-auto w-full max-w-[640px] space-y-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
             {pendingPhoto.viewOnce && (
-              <p className="text-center text-[11px] text-white/75">
+              <p className="text-center text-xs text-amber-200/90">
                 View-once photo · Disappears after being opened once
               </p>
             )}
@@ -412,10 +411,10 @@ export function ChatComposer({
                     prev ? { ...prev, viewOnce: !prev.viewOnce } : null
                   )
                 }
-                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl border px-3 text-xs font-medium transition ${
+                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 text-xs font-medium transition ${
                   pendingPhoto.viewOnce
                     ? "border-amber-300 bg-amber-400/25 text-amber-100"
-                    : "border-white/20 bg-white/10 text-white/80 hover:bg-white/20"
+                    : "border-white/20 bg-white/10 text-white/85 hover:bg-white/20"
                 }`}
               >
                 <EyeOff size={15} />
@@ -431,13 +430,13 @@ export function ChatComposer({
                 }
                 maxLength={500}
                 placeholder="Add a caption…"
-                className="h-11 min-w-0 flex-1 rounded-2xl border border-white/20 bg-white/10 px-4 text-sm text-white placeholder:text-white/60 outline-none focus:border-white/40"
+                className="h-11 min-w-0 flex-1 rounded-2xl border border-white/20 bg-white/10 px-4 text-sm text-white placeholder:text-white/55 outline-none focus:border-white/45"
               />
               <button
                 type="submit"
                 disabled={uploadingMedia}
                 aria-label="Send photo now"
-                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl px-4 text-sm font-medium disabled:opacity-40 ${accentClass}`}
+                className={`flex h-11 shrink-0 items-center gap-1.5 rounded-2xl px-4 text-sm font-medium transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               >
                 <Send size={16} />
                 <span>Send</span>
@@ -457,15 +456,22 @@ export function ChatComposer({
 
       {editingMessage && (
         <div
-          className={`mb-1.5 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${panelClass}`}
+          className={`ls-fade-up mb-1.5 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs shadow-sm backdrop-blur-xl ${panelClass}`}
         >
-          <div className="min-w-0 border-l-2 border-[#8c7d65] pl-2.5">
-            <p className="flex items-center gap-1 font-semibold">
-              <Pencil size={11} /> Editing message
-            </p>
-            <p className={`truncate ${mutedClass}`}>
-              {editingMessage.text || "Photo caption"}
-            </p>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                dark ? "bg-white/10" : "bg-black/5"
+              }`}
+            >
+              <Pencil size={12} />
+            </span>
+            <div className="min-w-0">
+              <p className="font-semibold">Editing message</p>
+              <p className={`truncate ${mutedClass}`}>
+                {editingMessage.text || "Photo caption"}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -475,7 +481,7 @@ export function ChatComposer({
               onCancelEdit();
             }}
             aria-label="Cancel edit"
-            className={`p-1 ${mutedClass}`}
+            className={`flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 ${mutedClass}`}
           >
             <X size={15} />
           </button>
@@ -484,9 +490,9 @@ export function ChatComposer({
 
       {!editingMessage && replyingTo && (
         <div
-          className={`mb-1.5 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${panelClass}`}
+          className={`ls-fade-up mb-1.5 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs shadow-sm backdrop-blur-xl ${panelClass}`}
         >
-          <div className="min-w-0 border-l-2 border-[#8c7d65] pl-2.5">
+          <div className="min-w-0 rounded-xl px-1">
             <p className="font-semibold">
               Replying to{" "}
               {replyingTo.sender === myRole ? "yourself" : partnerDisplay}
@@ -497,7 +503,7 @@ export function ChatComposer({
             type="button"
             onClick={onCancelReply}
             aria-label="Cancel reply"
-            className={`p-1 ${mutedClass}`}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/5 ${mutedClass}`}
           >
             <X size={15} />
           </button>
@@ -506,27 +512,35 @@ export function ChatComposer({
 
       {recording ? (
         <div
-          className={`flex items-center justify-between gap-2 rounded-2xl border p-2 ${panelClass}`}
+          className={`flex items-center justify-between gap-3 rounded-[26px] border p-2 shadow-sm backdrop-blur-xl ${panelClass}`}
         >
           <button
             type="button"
             onClick={cancelRecording}
             aria-label="Cancel voice note"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-red-500 hover:bg-red-500/10"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-red-500 transition hover:bg-red-500/10"
           >
             <Trash2 size={18} />
           </button>
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-            <span>
-              Recording {mm}:{ss}
+          <div className="flex items-center gap-3 text-sm font-medium">
+            <div className="flex h-5 items-center gap-[3px]" aria-hidden="true">
+              {[0, 120, 240, 80, 190].map((delay, i) => (
+                <span
+                  key={i}
+                  style={{ animationDelay: `${delay}ms` }}
+                  className="ls-wave-bar h-4 w-[3px] rounded-full bg-red-500"
+                />
+              ))}
+            </div>
+            <span className="tabular-nums">
+              {mm}:{ss}
             </span>
           </div>
           <button
             type="button"
             onClick={stopAndSendRecording}
             aria-label="Send voice note"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${accentClass}`}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition active:scale-95 ${accentClass}`}
           >
             <Send size={17} />
           </button>
@@ -537,7 +551,7 @@ export function ChatComposer({
             e.preventDefault();
             submitText();
           }}
-          className={`flex items-end gap-1 rounded-[22px] border p-1.5 shadow-sm backdrop-blur-md transition ${panelClass}`}
+          className={`flex items-end gap-1 rounded-[26px] border p-1.5 shadow-[0_8px_28px_-14px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-colors ${panelClass}`}
         >
           <button
             type="button"
@@ -545,12 +559,12 @@ export function ChatComposer({
             onClick={toggleEmojiDrawer}
             aria-label="Toggle emoji picker"
             aria-expanded={emojiOpen}
-            className={`flex h-10 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl transition ${
+            className={`flex h-10 w-10 shrink-0 touch-manipulation items-center justify-center rounded-2xl transition-colors ${
               emojiOpen
                 ? dark
-                  ? "bg-[#45453e] text-white"
-                  : "bg-[#efe9de] text-[#292821]"
-                : mutedClass
+                  ? "bg-white/15 text-white"
+                  : "bg-[#ebe3d6] text-[#24211b]"
+                : `${mutedClass} hover:bg-black/5`
             }`}
           >
             <Smile size={19} />
@@ -559,7 +573,7 @@ export function ChatComposer({
             htmlFor={fileInputId}
             aria-label="Send photo"
             title="Send photo"
-            className={`relative flex h-10 w-9 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl ${mutedClass}`}
+            className={`relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
           >
             <ImageIcon size={18} />
             <input
@@ -588,18 +602,18 @@ export function ChatComposer({
             }}
             rows={1}
             maxLength={3000}
-            placeholder={uploadingMedia ? "Encrypting…" : "Message…"}
-            className={`max-h-28 min-h-[40px] flex-1 resize-none bg-transparent px-1.5 py-2 text-base sm:text-sm leading-5 outline-none ${
+            placeholder={uploadingMedia ? "Encrypting…" : "Write a message…"}
+            className={`max-h-[120px] min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2.5 text-base leading-5 outline-none sm:text-[14.5px] ${
               dark
-                ? "placeholder:text-[#99968c]"
-                : "placeholder:text-[#a19a8d]"
+                ? "placeholder:text-[#847f76]"
+                : "placeholder:text-[#9c9385]"
             }`}
           />
           {editingMessage ? (
             <button
               type="submit"
               disabled={uploadingMedia || (editingMessage.msgType === "text" && !draft.trim())}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Save edit"
             >
               <Check size={18} />
@@ -608,7 +622,7 @@ export function ChatComposer({
             <button
               type="submit"
               disabled={uploadingMedia}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Send message"
             >
               <Send size={17} />
@@ -618,7 +632,7 @@ export function ChatComposer({
               type="button"
               disabled={uploadingMedia}
               onClick={() => void startRecording()}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition active:scale-95 disabled:opacity-40 ${accentClass}`}
               aria-label="Record voice note"
             >
               <Mic size={18} />

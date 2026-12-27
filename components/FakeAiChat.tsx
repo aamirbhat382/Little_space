@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Bot, LockKeyhole, RotateCcw, Send, Sparkles } from "lucide-react";
+import { Bot, LockKeyhole, RotateCcw, Send } from "lucide-react";
 
 interface AiMessage {
   id: string;
@@ -60,9 +60,9 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const panel = dark
-    ? "bg-[#2b2c29] border-[#41413c]"
-    : "bg-[#fffdf8] border-[#e9e2d7]";
-  const muted = dark ? "text-[#aaa79e]" : "text-[#898477]";
+    ? "bg-[#222320]/90 border-[#343530]"
+    : "bg-[#fffdf9]/90 border-[#e4dbce]";
+  const muted = dark ? "text-[#a49f94]" : "text-[#7d7567]";
 
   function ask(text: string) {
     const trimmed = text.trim();
@@ -98,18 +98,24 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col">
+    <section className="ls-fade-up mx-auto flex min-h-0 w-full max-w-[760px] flex-1 flex-col">
       <div
-        className={`mb-3 flex items-center justify-between rounded-2xl border px-4 py-3 ${panel}`}
+        className={`mb-3 flex items-center justify-between rounded-[22px] border px-4 py-3 shadow-sm backdrop-blur-xl ${panel}`}
       >
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#e7dfd1] text-[#625b4d]">
+          <div
+            className={`flex h-10 w-10 items-center justify-center rounded-full ${
+              dark ? "bg-[#35332d] text-[#e2d8c5]" : "bg-[#eae2d4] text-[#5a5345]"
+            }`}
+          >
             <Bot size={19} />
           </div>
           <div>
-            <p className="text-sm font-semibold">Quiet Assistant</p>
+            <p className="font-display text-[15px] font-medium tracking-tight">
+              Quiet Assistant
+            </p>
             <p className={`text-[11px] ${muted}`}>
-              {thinking ? "Thinking…" : "Local study & writing helper"}
+              {thinking ? "Writing reply…" : "Local study & writing helper"}
             </p>
           </div>
         </div>
@@ -118,7 +124,9 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
             type="button"
             onClick={() => setMessages(INITIAL_THREAD)}
             aria-label="Reset conversation"
-            className={`rounded-full p-2 ${muted}`}
+            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${muted} ${
+              dark ? "hover:bg-[#31322e]" : "hover:bg-[#efe9de]"
+            }`}
           >
             <RotateCcw size={16} />
           </button>
@@ -126,7 +134,9 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
             type="button"
             onClick={onLock}
             aria-label="Close assistant"
-            className={`rounded-full p-2 ${muted}`}
+            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${muted} ${
+              dark ? "hover:bg-[#31322e]" : "hover:bg-[#efe9de]"
+            }`}
           >
             <LockKeyhole size={16} />
           </button>
@@ -135,22 +145,22 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
 
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pb-3 pr-0.5"
+        className="ls-scroll min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pb-3 pr-1"
       >
         {messages.map((m) => {
           const isUser = m.role === "user";
           return (
             <div
               key={m.id}
-              className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+              className={`ls-msg-in flex ${isUser ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[84%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed ${
+                className={`max-w-[82%] rounded-[22px] px-4 py-3 text-[14px] leading-relaxed shadow-[0_1px_3px_rgba(0,0,0,0.06)] ${
                   isUser
-                    ? "rounded-br-sm bg-[#625b4d] text-white"
+                    ? "rounded-br-md bg-gradient-to-br from-[#615a4b] to-[#4f483b] text-white"
                     : dark
-                    ? "rounded-bl-sm bg-[#353631]"
-                    : "rounded-bl-sm border border-[#ebe5da] bg-white"
+                    ? "rounded-bl-md border border-[#383933] bg-[#292a26] text-[#f1ece3]"
+                    : "rounded-bl-md border border-[#e6ded2] bg-[#fffdf9] text-[#24211b]"
                 }`}
               >
                 <p className="whitespace-pre-wrap">{m.text}</p>
@@ -161,24 +171,36 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
         {thinking && (
           <div className="flex justify-start">
             <div
-              className={`inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs ${
-                dark ? "bg-[#353631] text-[#aaa79e]" : "border border-[#ebe5da] bg-white text-[#898477]"
+              className={`inline-flex items-center gap-1 rounded-[22px] rounded-bl-md px-4 py-3.5 ${
+                dark
+                  ? "border border-[#383933] bg-[#292a26]"
+                  : "border border-[#e6ded2] bg-[#fffdf9]"
               }`}
+              aria-label="Writing reply"
             >
-              <Sparkles size={13} className="animate-pulse" />
-              <span>Writing…</span>
+              <span className="ls-typing-dot h-2 w-2 rounded-full bg-current opacity-60" />
+              <span
+                className="ls-typing-dot h-2 w-2 rounded-full bg-current opacity-60"
+                style={{ animationDelay: "160ms" }}
+              />
+              <span
+                className="ls-typing-dot h-2 w-2 rounded-full bg-current opacity-60"
+                style={{ animationDelay: "320ms" }}
+              />
             </div>
           </div>
         )}
       </div>
 
-      <div className="mb-2 flex flex-wrap gap-1.5">
+      <div className="mb-2.5 flex flex-wrap gap-2">
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
             type="button"
             onClick={() => ask(q)}
-            className={`rounded-full border px-3 py-1 text-xs ${panel}`}
+            className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${panel} ${
+              dark ? "hover:bg-[#2d2e29]" : "hover:bg-[#f4eee4]"
+            }`}
           >
             {q}
           </button>
@@ -190,21 +212,21 @@ export function FakeAiChat({ dark, onLock }: FakeAiChatProps) {
           e.preventDefault();
           ask(draft);
         }}
-        className={`flex items-end gap-2 rounded-2xl border p-2 ${panel}`}
+        className={`flex items-center gap-2 rounded-[24px] border p-1.5 pl-4 shadow-sm backdrop-blur-xl ${panel}`}
       >
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Ask for a summary, plan, or draft…"
-          className={`min-w-0 flex-1 bg-transparent px-2 py-2 text-sm outline-none ${
-            dark ? "placeholder:text-[#99968c]" : "placeholder:text-[#a19a8d]"
+          className={`min-w-0 flex-1 bg-transparent py-2.5 text-sm outline-none ${
+            dark ? "placeholder:text-[#847f76]" : "placeholder:text-[#9c9385]"
           }`}
         />
         <button
           type="submit"
           disabled={!draft.trim() || thinking}
           aria-label="Send prompt"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#625b4d] text-white disabled:opacity-40"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#5a5345] text-white transition active:scale-95 disabled:opacity-40"
         >
           <Send size={17} />
         </button>

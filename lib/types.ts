@@ -61,11 +61,71 @@ export interface ChatMessage {
   reactions?: Partial<Record<Role, string>>;
 }
 
+export interface MoodStatus {
+  emoji: string;
+  label: string;
+  updatedAt: number;
+}
+
+export interface BucketListItem {
+  id: string;
+  text: string;
+  done: boolean;
+  addedBy: Role;
+  createdAt: number;
+}
+
+export interface SharedNoteItem {
+  id: string;
+  title: string;
+  body: string;
+  author: Role;
+  updatedAt: number;
+}
+
+export interface DailyQuestionState {
+  dateKey: string;
+  questionIndex: number;
+  answers: Partial<Record<Role, string>>;
+}
+
+export interface CapsuleNote {
+  id: string;
+  sender: Role;
+  text: string;
+  unlockAt: number;
+  createdAt: number;
+}
+
+export interface ImportantDateItem {
+  id: string;
+  title: string;
+  date: string;
+}
+
+export interface TimelineMilestone {
+  id: string;
+  title: string;
+  date: string;
+  note: string;
+  author: Role;
+  createdAt: number;
+}
+
 export interface RomanticMeta {
   togetherSince?: string;
   milestoneTitle?: string;
   milestoneDate?: string;
   pinnedNote?: string;
+  pinnedMessageId?: string;
+  pinnedMessagePreview?: string;
+  moods?: Partial<Record<Role, MoodStatus>>;
+  bucketList?: BucketListItem[];
+  sharedNotes?: SharedNoteItem[];
+  dailyAnswers?: DailyQuestionState;
+  capsuleNotes?: CapsuleNote[];
+  importantDates?: ImportantDateItem[];
+  milestones?: TimelineMilestone[];
   updatedAt: number;
 }
 
@@ -77,6 +137,8 @@ export interface SecretData {
 
 export type PushDisguisePreset = "default" | "journal" | "notes" | "backup" | "custom";
 
+export type NotificationSoundPreset = "chime" | "bell" | "none";
+
 export interface RoomPrefs {
   notificationsEnabled: boolean;
   autoLockOnHide: boolean;
@@ -86,6 +148,9 @@ export interface RoomPrefs {
   pushDisguisePreset?: PushDisguisePreset;
   pushCustomTitle?: string;
   pushCustomBody?: string;
+  partnerNickname?: string;
+  notificationSound?: NotificationSoundPreset;
+  myBio?: string;
 }
 
 export interface DecoyNote {

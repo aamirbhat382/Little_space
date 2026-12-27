@@ -378,8 +378,14 @@ export function CallOverlay({
   const ss = String(elapsedSec % 60).padStart(2, "0");
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#1c1d1a] px-6 py-10 text-[#f5f2ec]">
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between overflow-hidden bg-[#171815] px-6 py-10 text-[#f5f2ec]">
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Subtle ambient glow for audio calls */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(600px_480px_at_50%_36%,rgba(140,125,101,0.22),transparent_65%)]"
+      />
 
       {callType === "video" && (
         <video
@@ -390,12 +396,25 @@ export function CallOverlay({
         />
       )}
 
-      <div className="relative z-10 mt-6 text-center">
-        <div className="mx-auto mb-4 flex h-20 w-20 items-center justify-center rounded-full bg-white/10 backdrop-blur">
-          {callType === "video" ? <Video size={32} /> : <Phone size={32} />}
+      <div className="relative z-10 mt-8 text-center">
+        <div className="relative mx-auto mb-6 flex h-24 w-24 items-center justify-center">
+          {(phase === "ringing" || phase === "connecting") && (
+            <>
+              <span className="ls-ripple absolute inset-0 rounded-full border border-white/25" />
+              <span
+                className="ls-ripple absolute inset-0 rounded-full border border-white/20"
+                style={{ animationDelay: "1.1s" }}
+              />
+            </>
+          )}
+          <div className="relative flex h-20 w-20 items-center justify-center rounded-full border border-white/15 bg-white/10 shadow-xl backdrop-blur-md">
+            {callType === "video" ? <Video size={30} /> : <Phone size={30} />}
+          </div>
         </div>
-        <h2 className="text-2xl font-semibold tracking-tight">{partnerLabel}</h2>
-        <p className="mt-1.5 text-sm text-white/75">
+        <h2 className="font-display text-3xl font-medium tracking-tight">
+          {partnerLabel}
+        </h2>
+        <p className="mt-2 text-sm tabular-nums text-white/80">
           {errorText
             ? errorText
             : phase === "connected"
@@ -406,7 +425,7 @@ export function CallOverlay({
             ? "Connecting…"
             : "Ringing…"}
         </p>
-        <p className="mt-1 text-[11px] text-white/50">
+        <p className="mt-1.5 text-[11px] text-white/50">
           End-to-end encrypted WebRTC call
         </p>
       </div>
@@ -417,28 +436,28 @@ export function CallOverlay({
           autoPlay
           muted
           playsInline
-          className="relative z-10 h-36 w-24 self-end rounded-2xl border border-white/20 bg-black/50 object-cover shadow-lg"
+          className="relative z-10 h-40 w-28 self-end rounded-2xl border border-white/20 bg-black/50 object-cover shadow-2xl"
         />
       )}
 
-      <div className="relative z-10 flex items-center gap-5 pb-4">
+      <div className="relative z-10 flex items-center gap-4 rounded-full border border-white/15 bg-black/35 px-5 py-3.5 shadow-2xl backdrop-blur-xl">
         {mode === "incoming" && phase === "ringing" ? (
           <>
             <button
               type="button"
               onClick={handleDeclineOrHangup}
               aria-label="Decline call"
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-lg"
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-red-600 text-white shadow-lg transition hover:bg-red-500 active:scale-95"
             >
-              <PhoneOff size={24} />
+              <PhoneOff size={22} />
             </button>
             <button
               type="button"
               onClick={() => void acceptIncoming()}
               aria-label="Accept call"
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg"
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg transition hover:bg-emerald-500 active:scale-95"
             >
-              <PhoneIncoming size={24} />
+              <PhoneIncoming size={22} />
             </button>
           </>
         ) : (
@@ -447,31 +466,35 @@ export function CallOverlay({
               type="button"
               onClick={toggleMute}
               aria-label={muted ? "Unmute" : "Mute"}
-              className={`flex h-14 w-14 items-center justify-center rounded-full backdrop-blur ${
-                muted ? "bg-white text-[#1c1d1a]" : "bg-white/15 text-white"
+              className={`flex h-12 w-12 items-center justify-center rounded-full transition active:scale-95 ${
+                muted
+                  ? "bg-white text-[#171815]"
+                  : "bg-white/15 text-white hover:bg-white/25"
               }`}
             >
-              {muted ? <MicOff size={22} /> : <Mic size={22} />}
+              {muted ? <MicOff size={20} /> : <Mic size={20} />}
             </button>
             {callType === "video" && (
               <button
                 type="button"
                 onClick={toggleCamera}
                 aria-label={cameraOff ? "Turn camera on" : "Turn camera off"}
-                className={`flex h-14 w-14 items-center justify-center rounded-full backdrop-blur ${
-                  cameraOff ? "bg-white text-[#1c1d1a]" : "bg-white/15 text-white"
+                className={`flex h-12 w-12 items-center justify-center rounded-full transition active:scale-95 ${
+                  cameraOff
+                    ? "bg-white text-[#171815]"
+                    : "bg-white/15 text-white hover:bg-white/25"
                 }`}
               >
-                {cameraOff ? <CameraOff size={22} /> : <Camera size={22} />}
+                {cameraOff ? <CameraOff size={20} /> : <Camera size={20} />}
               </button>
             )}
             <button
               type="button"
               onClick={handleDeclineOrHangup}
               aria-label="End call"
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-lg"
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-red-600 text-white shadow-lg transition hover:bg-red-500 active:scale-95"
             >
-              <PhoneOff size={24} />
+              <PhoneOff size={22} />
             </button>
           </>
         )}

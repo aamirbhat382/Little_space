@@ -94,10 +94,16 @@ export function EncryptedAudio({
     }
   }
 
+  function handleSeek(fraction: number) {
+    const a = audioRef.current;
+    if (!a || !Number.isFinite(a.duration) || a.duration <= 0) return;
+    a.currentTime = Math.max(0, Math.min(1, fraction)) * a.duration;
+  }
+
   const totalSec = attachment.durationSec || 0;
 
   return (
-    <div className="flex min-w-[190px] max-w-[250px] items-center gap-2.5 py-0.5">
+    <div className="flex min-w-[200px] max-w-[260px] items-center gap-3 py-0.5">
       <audio
         ref={audioRef}
         preload="none"
@@ -121,14 +127,17 @@ export function EncryptedAudio({
 
       <button
         type="button"
-        onClick={() => void togglePlay()}
+        onClick={(e) => {
+          e.stopPropagation();
+          void togglePlay();
+        }}
         aria-label={playing ? "Pause voice note" : "Play voice note"}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 ${
           mine
             ? "bg-white/20 text-white hover:bg-white/30"
             : dark
-            ? "bg-[#4a4b44] text-white"
-            : "bg-[#efe9de] text-[#4a4439]"
+            ? "bg-white/10 text-white hover:bg-white/15"
+            : "bg-[#efe9de] text-[#4a4439] hover:bg-[#e6decb]"
         }`}
       >
         {loading ? (
@@ -144,28 +153,43 @@ export function EncryptedAudio({
 
       <div className="min-w-0 flex-1">
         <div
-          className={`h-1.5 w-full overflow-hidden rounded-full ${
-            mine
-              ? "bg-white/25"
-              : dark
-              ? "bg-[#4a4b44]"
-              : "bg-[#e5ddd0]"
-          }`}
+          role="slider"
+          aria-label="Voice note progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress)}
+          tabIndex={0}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            handleSeek((e.clientX - rect.left) / rect.width);
+          }}
+          className={`flex h-5 cursor-pointer items-center`}
         >
           <div
-            style={{ width: `${progress}%` }}
-            className={`h-full rounded-full transition-[width] duration-100 ${
-              mine ? "bg-white" : "bg-[#625b4d]"
+            className={`h-1.5 w-full overflow-hidden rounded-full ${
+              mine
+                ? "bg-white/25"
+                : dark
+                ? "bg-white/15"
+                : "bg-[#e3dacb]"
             }`}
-          />
+          >
+            <div
+              style={{ width: `${progress}%` }}
+              className={`h-full rounded-full transition-[width] duration-100 ${
+                mine ? "bg-white" : dark ? "bg-[#e0d6c5]" : "bg-[#5a5345]"
+              }`}
+            />
+          </div>
         </div>
         <div
-          className={`mt-1 flex justify-between text-[10px] ${
+          className={`mt-0.5 flex justify-between text-[10px] tabular-nums ${
             mine
               ? "text-white/75"
               : dark
-              ? "text-[#aaa79e]"
-              : "text-[#898477]"
+              ? "text-[#a49f94]"
+              : "text-[#7d7567]"
           }`}
         >
           <span>{playing || currentSec > 0 ? fmtSec(currentSec) : "Voice note"}</span>

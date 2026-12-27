@@ -6,6 +6,10 @@
   color-scheme: light;
 }
 
+.dark {
+  color-scheme: dark;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -17,9 +21,16 @@ body {
 }
 
 body {
-  background: #f5f2ec;
-  color: #292821;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  background: #f3efe8;
+  color: #24211b;
+  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark body {
+  background: #171816;
+  color: #f0ebe2;
 }
 
 button,
@@ -33,7 +44,81 @@ button {
 }
 
 ::selection {
-  background: #ded5c5;
+  background: rgba(140, 125, 101, 0.24);
+}
+
+/* Tactile stationery ruled paper for journal cover */
+.ls-ruled-paper {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 31px,
+    rgba(130, 118, 99, 0.14) 31px,
+    rgba(130, 118, 99, 0.14) 32px
+  );
+  background-position: 0 24px;
+}
+
+.dark .ls-ruled-paper {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 31px,
+    rgba(240, 235, 226, 0.07) 31px,
+    rgba(240, 235, 226, 0.07) 32px
+  );
+  background-position: 0 24px;
+}
+
+/* Delicate paper ambient vignette */
+.ls-ambient-light {
+  background-image: radial-gradient(
+      900px 520px at 12% -6%,
+      rgba(255, 252, 246, 0.9),
+      transparent 60%
+    ),
+    radial-gradient(
+      700px 460px at 94% 100%,
+      rgba(218, 206, 186, 0.34),
+      transparent 58%
+    );
+}
+
+.ls-ambient-dark {
+  background-image: radial-gradient(
+      900px 520px at 14% -8%,
+      rgba(120, 108, 90, 0.14),
+      transparent 58%
+    ),
+    radial-gradient(
+      700px 460px at 92% 100%,
+      rgba(72, 66, 56, 0.18),
+      transparent 56%
+    );
+}
+
+/* Subtle refined scrollbars */
+.ls-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(130, 118, 99, 0.28) transparent;
+}
+
+.ls-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.ls-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ls-scroll::-webkit-scrollbar-thumb {
+  background: rgba(130, 118, 99, 0.25);
+  border-radius: 999px;
+}
+
+.dark .ls-scroll::-webkit-scrollbar-thumb {
+  background: rgba(240, 235, 226, 0.16);
 }
 
 @keyframes lsTypingBounce {
@@ -41,7 +126,7 @@ button {
   60%,
   100% {
     transform: translateY(0);
-    opacity: 0.45;
+    opacity: 0.4;
   }
   30% {
     transform: translateY(-4px);
@@ -55,18 +140,148 @@ button {
 
 @keyframes lsFloatHeart {
   0% {
-    transform: translateY(8px) scale(0.75);
+    transform: translateY(10px) scale(0.75) rotate(-6deg);
     opacity: 0;
   }
   20% {
     opacity: 0.95;
   }
+  55% {
+    transform: translateY(-42px) scale(1.1) rotate(6deg);
+  }
   100% {
-    transform: translateY(-76px) scale(1.15);
+    transform: translateY(-94px) scale(1.2) rotate(-4deg);
     opacity: 0;
   }
 }
 
 .ls-float-heart {
-  animation: lsFloatHeart 1.8s ease-out forwards;
+  animation: lsFloatHeart 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes lsFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ls-fade-up {
+  animation: lsFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes lsMessagePop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ls-msg-in {
+  animation: lsMessagePop 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes lsShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-6px);
+  }
+  40%,
+  80% {
+    transform: translateX(6px);
+  }
+}
+
+.ls-shake {
+  animation: lsShake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes lsRipple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+.ls-ripple {
+  animation: lsRipple 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes lsWave {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.ls-wave-bar {
+  transform-origin: center;
+  animation: lsWave 0.9s ease-in-out infinite;
+}
+
+@keyframes lsMenuPop {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ls-menu-pop {
+  animation: lsMenuPop 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes lsReactPop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.ls-react-pop {
+  animation: lsReactPop 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-fade-up,
+  .ls-msg-in,
+  .ls-shake,
+  .ls-ripple,
+  .ls-wave-bar,
+  .ls-menu-pop,
+  .ls-react-pop,
+  .ls-float-heart,
+  .ls-typing-dot {
+    animation: none !important;
+  }
 }

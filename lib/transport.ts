@@ -6,7 +6,11 @@ import {
   roomAuthToken,
   roomServerId,
 } from "./crypto";
-import { loadEncryptedMediaLocal, saveEncryptedMediaLocal } from "./storage";
+import {
+  loadEncryptedMediaLocal,
+  normalizeRomanticMeta,
+  saveEncryptedMediaLocal,
+} from "./storage";
 import type {
   CallLogMeta,
   ChatMessage,
@@ -239,6 +243,7 @@ export interface DecryptedHeartPulseItem {
   rowId: string;
   sender: Role;
   sentAt: number;
+  gesture?: string;
 }
 
 export interface DecryptedRomanticMetaItem {
@@ -347,6 +352,7 @@ export async function decryptAnyServerRow(
       editedAt?: number;
       viewedAt?: number;
       sentAt?: number;
+      gesture?: string;
       meta?: RomanticMeta;
       id?: string;
       text?: string;
@@ -428,6 +434,7 @@ export async function decryptAnyServerRow(
         rowId: row.id,
         sender,
         sentAt: Number(plain.sentAt) || row.createdAt,
+        gesture: typeof plain.gesture === "string" ? plain.gesture : undefined,
       };
       reactionDecryptCache.set(row.id, {
         ciphertext: row.ciphertext,
@@ -441,25 +448,7 @@ export async function decryptAnyServerRow(
         kind: "couple-meta",
         rowId: row.id,
         sender,
-        meta: {
-          togetherSince:
-            typeof plain.meta.togetherSince === "string"
-              ? plain.meta.togetherSince
-              : "",
-          milestoneTitle:
-            typeof plain.meta.milestoneTitle === "string"
-              ? plain.meta.milestoneTitle
-              : "",
-          milestoneDate:
-            typeof plain.meta.milestoneDate === "string"
-              ? plain.meta.milestoneDate
-              : "",
-          pinnedNote:
-            typeof plain.meta.pinnedNote === "string"
-              ? plain.meta.pinnedNote
-              : "",
-          updatedAt: Number(plain.meta.updatedAt) || row.createdAt,
-        },
+        meta: normalizeRomanticMeta(plain.meta, row.createdAt),
       };
       reactionDecryptCache.set(row.id, {
         ciphertext: row.ciphertext,
@@ -544,7 +533,7 @@ export interface FetchRoomMessagesResult {
   edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }>;
   deletes: Array<{ targetId: string; sender: Role }>;
   viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }>;
-  heartPulses: Array<{ sender: Role; sentAt: number }>;
+  heartPulses: Array<{ sender: Role; sentAt: number; gesture?: string }>;
   romanticMeta?: RomanticMeta;
   ackedControlIds: string[];
   partnerName?: string;
@@ -584,7 +573,7 @@ export async function fetchRoomMessages(
   const edits: Array<{ targetId: string; sender: Role; text: string; editedAt: number }> = [];
   const deletes: Array<{ targetId: string; sender: Role }> = [];
   const viewOnces: Array<{ targetId: string; sender: Role; viewedAt: number }> = [];
-  const heartPulses: Array<{ sender: Role; sentAt: number }> = [];
+  const heartPulses: Array<{ sender: Role; sentAt: number; gesture?: string }> = [];
   let romanticMeta: RomanticMeta | undefined;
   const ackedControlIds: string[] = [];
   let partnerName: string | undefined;
@@ -654,6 +643,7 @@ export async function fetchRoomMessages(
       heartPulses.push({
         sender: decrypted.sender,
         sentAt: decrypted.sentAt,
+        gesture: decrypted.gesture,
       });
       if (decrypted.sender !== myRole) {
         ackedControlIds.push(decrypted.rowId);
@@ -863,7 +853,8 @@ export async function sendViewOnceOpenedEvent(
 export async function sendHeartPulse(
   code: string,
   sender: Role,
-  sentAt: number
+  sentAt: number,
+  gesture?: string
 ): Promise<void> {
   const [{ roomId, authToken }, id] = await Promise.all([
     roomCredentials(code),
@@ -876,6 +867,7 @@ export async function sendHeartPulse(
       kind: "heart-pulse",
       sender,
       sentAt,
+      gesture,
     })
   );
 

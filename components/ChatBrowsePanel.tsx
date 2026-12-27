@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Heart, Search, Star, X } from "lucide-react";
+import { Search, Star, X } from "lucide-react";
 import { EncryptedImage } from "@/components/EncryptedImage";
 import type { ChatMessage, MediaAttachment, Role } from "@/lib/types";
 
@@ -65,16 +65,20 @@ export function SpaceSearchView({
   }, [filterMode, messages, trimmed]);
 
   return (
-    <div className={`rounded-2xl border p-4 ${panelClass}`}>
-      <div className="mb-2.5 flex items-center gap-1.5">
+    <div className={`rounded-3xl border p-4 ${panelClass}`}>
+      <div
+        className={`mb-3 inline-flex items-center gap-1 rounded-xl p-1 ${
+          dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+        }`}
+      >
         <button
           type="button"
           onClick={() => setFilterMode("all")}
-          className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+          className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition ${
             filterMode === "all"
               ? dark
-                ? "bg-[#45453e] text-white"
-                : "bg-[#ebe4d7] text-[#292821]"
+                ? "bg-[#31322d] text-white shadow-sm"
+                : "bg-white text-[#24211b] shadow-sm"
               : mutedClass
           }`}
         >
@@ -83,36 +87,37 @@ export function SpaceSearchView({
         <button
           type="button"
           onClick={() => setFilterMode("saved")}
-          className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition ${
             filterMode === "saved"
               ? dark
-                ? "bg-[#45453e] text-white"
-                : "bg-[#ebe4d7] text-[#292821]"
+                ? "bg-[#31322d] text-white shadow-sm"
+                : "bg-white text-[#24211b] shadow-sm"
               : mutedClass
           }`}
         >
           <Star size={12} className="fill-amber-400 text-amber-400" />
-          <span>Saved{savedCount > 0 ? ` (${savedCount})` : ""}</span>
+          <span className="tabular-nums">
+            Starred{savedCount > 0 ? ` (${savedCount})` : ""}
+          </span>
         </button>
       </div>
 
       <div
-        className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 ${
+        className={`flex items-center gap-2 rounded-2xl border px-3.5 py-2.5 transition-colors focus-within:border-[#9d907a] ${
           dark
-            ? "border-[#4a4b44] bg-[#20211f]"
-            : "border-[#e6dfd2] bg-[#f7f4ee]"
+            ? "border-[#3a3b35] bg-[#181917]"
+            : "border-[#e3dbce] bg-[#f7f3ec]"
         }`}
       >
-        <Search size={15} className={mutedClass} />
+        <Search size={15} className={`shrink-0 ${mutedClass}`} />
         <input
           type="search"
-          autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={
             filterMode === "saved"
-              ? "Filter your saved moments…"
-              : "Search saved chats on this phone…"
+              ? "Filter starred moments…"
+              : "Search messages on this device…"
           }
           className="w-full bg-transparent text-sm outline-none"
         />
@@ -128,16 +133,17 @@ export function SpaceSearchView({
         )}
       </div>
 
-      <div className="mt-3 space-y-1.5">
+      <div className="mt-3 space-y-2">
         {!trimmed && filterMode === "all" ? (
-          <p className={`py-8 text-center text-xs ${mutedClass}`}>
-            Type a word or phrase to search {messages.length} saved{" "}
-            {messages.length === 1 ? "message" : "messages"}.
+          <p className={`py-8 text-center text-xs leading-relaxed ${mutedClass}`}>
+            Type a word or phrase to search{" "}
+            <span className="tabular-nums font-medium">{messages.length}</span>{" "}
+            saved {messages.length === 1 ? "message" : "messages"}.
           </p>
         ) : searchResults.length === 0 ? (
-          <p className={`py-8 text-center text-xs ${mutedClass}`}>
+          <p className={`py-8 text-center text-xs leading-relaxed ${mutedClass}`}>
             {filterMode === "saved" && !trimmed
-              ? "Long-press or tap … on any sweet message to save it here."
+              ? "Long-press or open … on any message to star and keep it here."
               : `No messages matching "${trimmed}".`}
           </p>
         ) : (
@@ -146,20 +152,20 @@ export function SpaceSearchView({
               key={m.id}
               type="button"
               onClick={() => onJumpToMessage(m.id)}
-              className={`w-full rounded-xl border p-2.5 text-left transition ${
+              className={`w-full rounded-2xl border p-3 text-left transition-colors ${
                 dark
-                  ? "border-[#41413c] hover:bg-[#353631]"
-                  : "border-[#ece5d9] hover:bg-[#f7f4ee]"
+                  ? "border-[#363732] hover:bg-white/[0.04]"
+                  : "border-[#ece4d8] hover:bg-[#f6f1e8]"
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 font-semibold">
                   {m.sender === myRole ? "You" : partnerDisplay}
                   {m.starred && (
-                    <Heart size={10} className="fill-rose-400 text-rose-400" />
+                    <Star size={10} className="fill-amber-400 text-amber-400" />
                   )}
                 </span>
-                <span className={mutedClass}>
+                <span className={`tabular-nums ${mutedClass}`}>
                   {new Date(m.createdAt).toLocaleDateString(undefined, {
                     month: "short",
                     day: "numeric",
@@ -171,7 +177,7 @@ export function SpaceSearchView({
                   })}
                 </span>
               </div>
-              <p className="mt-1 line-clamp-2 text-xs leading-relaxed">
+              <p className="mt-1 line-clamp-2 text-xs leading-relaxed opacity-90">
                 {m.text
                   ? highlightMatch(m.text, trimmed)
                   : m.msgType === "image"
@@ -223,16 +229,19 @@ export function SpacePhotosView({
   }, [messages]);
 
   return (
-    <div className={`rounded-2xl border p-3.5 ${panelClass}`}>
+    <div className={`rounded-3xl border p-3.5 ${panelClass}`}>
       {sharedPhotos.length === 0 ? (
         <div className={`py-10 text-center text-xs ${mutedClass}`}>
           No shared photos saved in this chat yet.
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-3 gap-2">
           {sharedPhotos.map((m) =>
             m.media ? (
-              <div key={m.id} className="relative overflow-hidden rounded-xl">
+              <div
+                key={m.id}
+                className="relative overflow-hidden rounded-2xl transition-transform duration-150 hover:scale-[1.02]"
+              >
                 <EncryptedImage
                   code={code}
                   attachment={m.media}

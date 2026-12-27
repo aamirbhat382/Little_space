@@ -11,43 +11,52 @@ import {
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   ArrowDown,
-  ArrowLeft,
-  Bell,
-  BellOff,
   BookOpen,
-  CalendarHeart,
   ChevronRight,
   Copy,
   Download,
   EyeOff,
   Heart,
+  Image as ImageIcon,
   KeyRound,
   LockKeyhole,
   MessageCircle,
   Moon,
-  MoreHorizontal,
+  Palette,
   Phone,
+  Pin,
+  Search,
+  Shield,
   ShieldCheck,
   Sparkles,
   Sun,
   Timer,
   Trash2,
   Video,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import { CallOverlay } from "@/components/CallOverlay";
 import {
-  SpacePhotosView,
-  SpaceSearchView,
-} from "@/components/ChatBrowsePanel";
+  DesktopSideNav,
+  MobileBottomNav,
+  type AppSection,
+} from "@/components/AppNavigation";
+import { CallOverlay } from "@/components/CallOverlay";
+import { SpaceSearchView } from "@/components/ChatBrowsePanel";
 import { ChatComposer } from "@/components/ChatComposer";
 import { ChatWallpaper } from "@/components/ChatWallpaper";
 import { DecoyNotes } from "@/components/DecoyNotes";
 import { FakeAiChat } from "@/components/FakeAiChat";
+import { GalleryView } from "@/components/GalleryView";
+import { JournalCover } from "@/components/JournalCover";
+import { MemoriesView } from "@/components/MemoriesView";
 import { MessageBubble } from "@/components/MessageBubble";
+import { OurSpaceView } from "@/components/OurSpaceView";
 import { PinPad } from "@/components/PinPad";
+import { playGentleSound, triggerHaptic } from "@/lib/couple-prompts";
 import { CHAT_THEMES, getChatTheme } from "@/lib/chat-themes";
 import {
   clearCryptoCache,
@@ -131,6 +140,7 @@ import type {
   DisguiseConfig,
   LocalProfile,
   MediaAttachment,
+  NotificationSoundPreset,
   PushDisguisePreset,
   ReplyRef,
   RomanticMeta,
@@ -145,6 +155,9 @@ type Screen =
   | "setup"
   | "invite"
   | "chat"
+  | "memories"
+  | "gallery"
+  | "our-space"
   | "settings"
   | "decoy-notes"
   | "fake-ai";
@@ -223,8 +236,8 @@ export default function Home() {
   const [replyingTo, setReplyingTo] = useState<ReplyRef | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [settingsTab, setSettingsTab] = useState<
-    "info" | "search" | "photos" | "themes" | "privacy"
-  >("info");
+    "info" | "themes" | "privacy"
+  >("themes");
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(
     null
   );
@@ -253,9 +266,15 @@ export default function Home() {
     "A little space for thoughts, moments and things worth remembering."
   );
   const [dark, setDark] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
   const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
 
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [callSignals, setCallSignals] = useState<CallSignalPayload[]>([]);
@@ -282,11 +301,6 @@ export default function Home() {
     chatWallpaper: "as-doodle",
   });
   const [romanticMeta, setRomanticMeta] = useState<RomanticMeta>({ updatedAt: 0 });
-  const [editingDates, setEditingDates] = useState(false);
-  const [dateSinceDraft, setDateSinceDraft] = useState("");
-  const [milestoneTitleDraft, setMilestoneTitleDraft] = useState("");
-  const [milestoneDateDraft, setMilestoneDateDraft] = useState("");
-  const [pinnedNoteDraft, setPinnedNoteDraft] = useState("");
   const [floatingHearts, setFloatingHearts] = useState<Array<{ id: number; left: number }>>([]);
   const [warmBanner, setWarmBanner] = useState("");
   const [notifPermission, setNotifPermission] = useState<
@@ -309,6 +323,7 @@ export default function Home() {
   const screenRef = useRef<Screen>("home");
   const messagesRef = useRef<ChatMessage[]>([]);
   const prefsRef = useRef<RoomPrefs>(prefs);
+  const romanticMetaRef = useRef<RomanticMeta>({ updatedAt: 0 });
   const notifiedIdsRef = useRef<Set<string>>(new Set());
   const retryingIdsRef = useRef<Set<string>>(new Set());
   const refreshInFlightRef = useRef(false);
@@ -360,6 +375,10 @@ export default function Home() {
   useEffect(() => {
     prefsRef.current = prefs;
   }, [prefs]);
+
+  useEffect(() => {
+    romanticMetaRef.current = romanticMeta;
+  }, [romanticMeta]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -918,8 +937,9 @@ export default function Home() {
 
       if (
         serverRomanticMeta &&
-        serverRomanticMeta.updatedAt > (romanticMeta.updatedAt || 0)
+        serverRomanticMeta.updatedAt > (romanticMetaRef.current.updatedAt || 0)
       ) {
+        romanticMetaRef.current = serverRomanticMeta;
         setRomanticMeta(serverRomanticMeta);
         saveRomanticMeta(activeProfile.roomFingerprint, serverRomanticMeta);
       }
@@ -929,8 +949,20 @@ export default function Home() {
         .sort((a, b) => b.sentAt - a.sentAt)[0];
       if (incomingPulse && incomingPulse.sentAt > lastHeartPulseSeenRef.current) {
         lastHeartPulseSeenRef.current = incomingPulse.sentAt;
-        const label = discoveredName || partnerName || "Your person";
-        triggerHeartShower(`${label} is thinking of you ✨`);
+        const label =
+          prefsRef.current.partnerNickname?.trim() ||
+          discoveredName ||
+          partnerName ||
+          "Your person";
+        const msgText =
+          incomingPulse.gesture === "hug"
+            ? `${label} sent you a warm hug`
+            : incomingPulse.gesture === "kiss"
+            ? `${label} sent you a kiss`
+            : `${label} is thinking of you`;
+        triggerHeartShower(msgText);
+        playGentleSound(prefsRef.current.notificationSound || "chime");
+        triggerHaptic(18);
       }
 
       if (changed || toMarkRead.length > 0 || toMarkDelivered.length > 0) {
@@ -972,9 +1004,11 @@ export default function Home() {
 
         if (!activelyViewingChat) {
           setUnreadCount((c) => c + unnotified.length);
+          playGentleSound(prefsRef.current.notificationSound || "chime");
           void triggerPrivacyNotification();
         } else if (!isAtBottomRef.current) {
           setUnreadCount((c) => c + unnotified.length);
+          playGentleSound(prefsRef.current.notificationSound || "chime");
         } else {
           window.requestAnimationFrame(() => scrollToBottom(true));
         }
@@ -1307,11 +1341,23 @@ export default function Home() {
           try {
             const payload = JSON.parse(
               await decryptMessage(secret.code, String(msg.payload.cipher))
-            ) as { sentAt?: number };
+            ) as { sentAt?: number; gesture?: string };
             const sentAt = Number(payload.sentAt) || Date.now();
             if (sentAt <= lastHeartPulseSeenRef.current) return;
             lastHeartPulseSeenRef.current = sentAt;
-            triggerHeartShower(`${partnerName || "Your person"} is thinking of you ✨`);
+            const label =
+              prefsRef.current.partnerNickname?.trim() ||
+              partnerName ||
+              "Your person";
+            const banner =
+              payload.gesture === "hug"
+                ? `${label} sent you a warm hug`
+                : payload.gesture === "kiss"
+                ? `${label} sent you a kiss`
+                : `${label} is thinking of you`;
+            triggerHeartShower(banner);
+            playGentleSound(prefsRef.current.notificationSound || "chime");
+            triggerHaptic(18);
           } catch {
             // Ignore malformed pulse
           }
@@ -1326,6 +1372,7 @@ export default function Home() {
             if (!nextMeta || typeof nextMeta.updatedAt !== "number") return;
             setRomanticMeta((prev) => {
               if (nextMeta.updatedAt <= (prev.updatedAt || 0)) return prev;
+              romanticMetaRef.current = nextMeta;
               saveRomanticMeta(profile.roomFingerprint, nextMeta);
               return nextMeta;
             });
@@ -1690,11 +1737,8 @@ export default function Home() {
     void savePushCoverLocal(cover.title, cover.body);
     setPartnerName(loadPartnerName(fp));
     setPrefs(loadedPrefs);
+    romanticMetaRef.current = loadedRomantic;
     setRomanticMeta(loadedRomantic);
-    setDateSinceDraft(loadedRomantic.togetherSince || "");
-    setMilestoneTitleDraft(loadedRomantic.milestoneTitle || "");
-    setMilestoneDateDraft(loadedRomantic.milestoneDate || "");
-    setPinnedNoteDraft(loadedRomantic.pinnedNote || "");
     setMessages(history);
     setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
@@ -2275,50 +2319,93 @@ export default function Home() {
     [commitMessages, showTempNotice]
   );
 
-  const sendThinkingOfYou = useCallback(async () => {
-    const activeSecret = secretRef.current;
-    const activeProfile = profileRef.current;
-    if (!activeSecret || !activeProfile) return;
-    const sentAt = Date.now();
-    triggerHeartShower();
-    showTempNotice("Sent a warm thought ♥", 2000);
-    void broadcastEvent("heart-pulse", { sentAt });
-    void sendHeartPulse(activeSecret.code, activeProfile.role, sentAt).catch(
-      () => undefined
-    );
-  }, [broadcastEvent, showTempNotice, triggerHeartShower]);
+  const sendThinkingOfYou = useCallback(
+    async (gesture: "thinking" | "hug" | "kiss" = "thinking") => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+      const sentAt = Date.now();
+      triggerHeartShower();
+      showTempNotice(
+        gesture === "hug"
+          ? "Sent a warm hug"
+          : gesture === "kiss"
+          ? "Sent a quick kiss"
+          : "Sent a warm thought",
+        2000
+      );
+      void broadcastEvent("heart-pulse", { sentAt, gesture });
+      void sendHeartPulse(
+        activeSecret.code,
+        activeProfile.role,
+        sentAt,
+        gesture
+      ).catch(() => undefined);
+    },
+    [broadcastEvent, showTempNotice, triggerHeartShower]
+  );
 
-  const saveSharedDates = useCallback(async () => {
-    const activeSecret = secretRef.current;
-    const activeProfile = profileRef.current;
-    if (!activeSecret || !activeProfile) return;
+  const updateRomanticMeta = useCallback(
+    (updater: (prev: RomanticMeta) => RomanticMeta, noticeText?: string) => {
+      const activeSecret = secretRef.current;
+      const activeProfile = profileRef.current;
+      if (!activeSecret || !activeProfile) return;
+      const nextMeta = updater(romanticMetaRef.current);
+      romanticMetaRef.current = nextMeta;
+      setRomanticMeta(nextMeta);
+      saveRomanticMeta(activeProfile.roomFingerprint, nextMeta);
+      void broadcastEvent(
+        "couple-meta",
+        nextMeta as unknown as Record<string, unknown>
+      );
+      void sendRomanticMeta(
+        activeSecret.code,
+        activeProfile.role,
+        nextMeta
+      ).catch(() => {
+        showTempNotice("Saved locally; will sync when online.", 2400);
+      });
+      if (noticeText) {
+        showTempNotice(noticeText, 1900);
+      }
+    },
+    [broadcastEvent, showTempNotice]
+  );
 
-    const nextMeta: RomanticMeta = {
-      togetherSince: dateSinceDraft.trim(),
-      milestoneTitle: milestoneTitleDraft.trim().slice(0, 48),
-      milestoneDate: milestoneDateDraft.trim(),
-      pinnedNote: pinnedNoteDraft.trim().slice(0, 140),
-      updatedAt: Date.now(),
-    };
-    setRomanticMeta(nextMeta);
-    saveRomanticMeta(activeProfile.roomFingerprint, nextMeta);
-    setEditingDates(false);
-
-    void broadcastEvent("couple-meta", nextMeta as unknown as Record<string, unknown>);
-    try {
-      await sendRomanticMeta(activeSecret.code, activeProfile.role, nextMeta);
-      showTempNotice("Updated & shared ♥", 2000);
-    } catch {
-      showTempNotice("Saved locally; will sync when online.", 2500);
-    }
-  }, [
-    broadcastEvent,
-    dateSinceDraft,
-    milestoneDateDraft,
-    milestoneTitleDraft,
-    pinnedNoteDraft,
-    showTempNotice,
-  ]);
+  const togglePinMessage = useCallback(
+    (message: ChatMessage) => {
+      const currentPinned = romanticMetaRef.current.pinnedMessageId;
+      const preview =
+        message.text?.trim().slice(0, 120) ||
+        (message.msgType === "image"
+          ? "Shared photo"
+          : message.msgType === "audio"
+          ? "Voice note"
+          : "Moment");
+      if (currentPinned === message.id) {
+        updateRomanticMeta(
+          (prev) => ({
+            ...prev,
+            pinnedMessageId: undefined,
+            pinnedMessagePreview: undefined,
+            updatedAt: Date.now(),
+          }),
+          "Message unpinned"
+        );
+      } else {
+        updateRomanticMeta(
+          (prev) => ({
+            ...prev,
+            pinnedMessageId: message.id,
+            pinnedMessagePreview: preview,
+            updatedAt: Date.now(),
+          }),
+          "Pinned for both of you"
+        );
+      }
+    },
+    [updateRomanticMeta]
+  );
 
   const unsendMessage = useCallback(
     async (message: ChatMessage) => {
@@ -2960,13 +3047,7 @@ export default function Home() {
   }
 
   async function resetSpace() {
-    if (
-      !confirm(
-        "Remove this space and its local message history from this device? This cannot be undone."
-      )
-    ) {
-      return;
-    }
+    setConfirmResetOpen(false);
 
     if (secret && profile && swRegistrationRef.current?.pushManager) {
       const sub = await swRegistrationRef.current.pushManager
@@ -3065,32 +3146,63 @@ export default function Home() {
     [messages]
   );
 
+  const readyCapsulesCount = useMemo(() => {
+    const now = Date.now();
+    return (romanticMeta.capsuleNotes || []).filter(
+      (c) => c.sender !== profile?.role && c.unlockAt <= now
+    ).length;
+  }, [profile?.role, romanticMeta.capsuleNotes]);
+
   const chatTheme = useMemo(
     () => getChatTheme(prefs.chatTheme),
     [prefs.chatTheme]
   );
-  const useCustomChatTheme = screen === "chat" || screen === "settings";
-  const shell = useCustomChatTheme
+  const isUnlockedWorkspace =
+    Boolean(secret && profile) &&
+    (screen === "chat" ||
+      screen === "memories" ||
+      screen === "gallery" ||
+      screen === "our-space" ||
+      screen === "settings");
+  const activeSection: AppSection =
+    screen === "memories" ||
+    screen === "gallery" ||
+    screen === "our-space" ||
+    screen === "settings"
+      ? screen
+      : "chat";
+  const shell = isUnlockedWorkspace
     ? `${dark ? chatTheme.darkBg : chatTheme.lightBg} ${
-        dark ? "text-[#eee9df]" : "text-[#292821]"
+        dark ? "text-[#f0ebe2]" : "text-[#24211b]"
       }`
     : dark
-    ? "bg-[#20211f] text-[#eee9df]"
-    : "bg-[#f5f2ec] text-[#292821]";
-  const panel = useCustomChatTheme
+    ? "bg-[#171816] text-[#f0ebe2]"
+    : "bg-[#f3efe8] text-[#24211b]";
+  const panel = isUnlockedWorkspace
     ? dark
       ? chatTheme.panelDark
       : chatTheme.panelLight
     : dark
-    ? "bg-[#2b2c29] border-[#41413c]"
-    : "bg-[#fffdf8] border-[#e9e2d7]";
-  const muted = dark ? "text-[#aaa79e]" : "text-[#898477]";
+    ? "bg-[#222320]/90 border-[#343530]"
+    : "bg-[#fffdf9]/90 border-[#e4dbce]";
+  const muted = dark ? "text-[#a49f94]" : "text-[#7d7567]";
   const field = dark
-    ? "bg-[#353631] border-[#4a4b44] text-white placeholder:text-[#99968c]"
-    : "bg-[#f7f4ee] border-[#e8e1d6] text-[#292821] placeholder:text-[#a19a8d]";
+    ? "bg-[#2c2d29] border-[#3d3e38] text-[#f0ebe2] placeholder:text-[#7f7b72]"
+    : "bg-[#f5f0e7] border-[#e2d9cb] text-[#24211b] placeholder:text-[#9c9385]";
 
-  const partnerDisplay = partnerName || "Our little space";
-  const isFixedViewport = screen === "chat" || screen === "fake-ai";
+  const partnerDisplay =
+    prefs.partnerNickname?.trim() || partnerName || "Our little space";
+  const isFixedViewport = isUnlockedWorkspace || screen === "fake-ai";
+  const containerMaxWidth = isUnlockedWorkspace
+    ? "max-w-[1380px]"
+    : screen === "home"
+    ? "max-w-[1060px]"
+    : screen === "decoy-notes"
+    ? "max-w-[960px]"
+    : screen === "fake-ai"
+    ? "max-w-[820px]"
+    : "max-w-[560px]";
+
   const daysTogether = useMemo(
     () => getDaysTogether(romanticMeta.togetherSince),
     [romanticMeta.togetherSince]
@@ -3099,6 +3211,807 @@ export default function Home() {
     () => formatMilestoneCountdown(romanticMeta.milestoneDate),
     [romanticMeta.milestoneDate]
   );
+
+  const renderToggleSwitch = (
+    checked: boolean,
+    onToggle: () => void,
+    label: string,
+    disabled = false
+  ) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5a5345]/40 disabled:opacity-50 ${
+        checked
+          ? chatTheme.accentBg
+          : dark
+          ? "bg-[#383933]"
+          : "bg-[#d8cfc0]"
+      }`}
+    >
+      <span
+        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+          checked ? "translate-x-6" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+
+  const renderSpaceTabs = () => (
+    <div
+      role="tablist"
+      aria-label="Settings sections"
+      className={`grid grid-cols-3 gap-1 rounded-2xl p-1 ${
+        dark ? "bg-[#171816]/90" : "bg-[#ede7dc]/90"
+      }`}
+    >
+      {(
+        [
+          { id: "themes", label: "Personalize", icon: Palette },
+          { id: "privacy", label: "Privacy", icon: Shield },
+          { id: "info", label: "Account", icon: ShieldCheck },
+        ] as const
+      ).map((t) => {
+        const active = settingsTab === t.id;
+        const Icon = t.icon;
+        return (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setSettingsTab(t.id)}
+            className={`flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-all duration-150 ${
+              active
+                ? dark
+                  ? "bg-[#2f302b] text-[#f5f0e7] shadow-sm"
+                  : "bg-white text-[#24211b] shadow-sm"
+                : `${muted} hover:text-current`
+            }`}
+          >
+            <Icon size={14} />
+            <span>{t.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderSpaceInspectorBody = () => {
+    if (!secret || !profile) return null;
+    return (
+      <div className="space-y-3.5">
+        {settingsTab === "info" && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshMessages(true);
+                  showTempNotice("Syncing messages…", 1800);
+                }}
+                className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left transition-colors ${panel} ${
+                  dark ? "hover:bg-[#2c2d29]" : "hover:bg-[#f7f2ea]"
+                }`}
+              >
+                {online ? (
+                  <Wifi size={17} className={`shrink-0 ${chatTheme.accentText}`} />
+                ) : (
+                  <WifiOff size={17} className="shrink-0 text-amber-500" />
+                )}
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-medium">Sync now</span>
+                  <span className={`block truncate text-[11px] ${muted}`}>
+                    {syncing ? "Syncing…" : online ? "Connected" : "Offline"}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void lockSpace()}
+                className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left transition-colors ${panel} ${
+                  dark ? "hover:bg-[#2c2d29]" : "hover:bg-[#f7f2ea]"
+                }`}
+              >
+                <LockKeyhole size={17} className={`shrink-0 ${chatTheme.accentText}`} />
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-medium">Lock chat</span>
+                  <span className={`block truncate text-[11px] ${muted}`}>
+                    Back to journal
+                  </span>
+                </span>
+              </button>
+            </div>
+
+            {notice && (
+              <p className={`text-center text-xs ${muted}`}>{notice}</p>
+            )}
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className={`text-xs ${muted}`}>Connected room</p>
+                  <p className="mt-1 font-mono text-sm font-medium tracking-wider tabular-nums">
+                    {fingerprint}
+                  </p>
+                  <p className={`mt-1.5 text-xs ${muted}`}>
+                    {profile.role === "A"
+                      ? "Device A · Creator"
+                      : "Device B · Partner"}
+                  </p>
+                </div>
+                <ShieldCheck size={20} className={`shrink-0 ${chatTheme.accentText}`} />
+              </div>
+              {roomStatus && (
+                <div
+                  className={`mt-3 flex items-center justify-between gap-2 rounded-2xl p-3 text-xs ${
+                    dark ? "bg-[#171816]" : "bg-[#f3eee5]"
+                  }`}
+                >
+                  <span>
+                    {roomStatus.sealed
+                      ? "Locked to 2 devices"
+                      : "Open for partner"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void toggleRoomSeal()}
+                    className="whitespace-nowrap font-medium underline underline-offset-2"
+                  >
+                    {roomStatus.sealed ? "Allow re-link" : "Seal now"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="text-sm font-semibold">Invitation code</p>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Keep this code private between the two of you.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCode(!showCode)}
+                  className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+                    dark
+                      ? "border-[#3c3d37] hover:bg-white/5"
+                      : "border-[#dcd3c5] hover:bg-black/5"
+                  }`}
+                >
+                  {showCode ? "Hide code" : "Reveal code"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyCode()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-white transition active:scale-95 ${chatTheme.accentBg}`}
+                >
+                  <Copy size={13} /> Copy
+                </button>
+              </div>
+              {showCode && (
+                <div
+                  className={`mt-3 break-all rounded-2xl p-3 font-mono text-xs tracking-wide ${
+                    dark ? "bg-[#171816]" : "bg-[#f3eee5]"
+                  }`}
+                >
+                  {secret.code}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className={`flex w-full items-center gap-3 rounded-3xl border p-4 text-left text-red-500 transition-colors ${
+                dark
+                  ? "border-red-500/25 bg-red-950/15 hover:bg-red-950/30"
+                  : "border-red-200 bg-red-50/60 hover:bg-red-50"
+              }`}
+            >
+              <Trash2 size={18} className="shrink-0" />
+              <span>
+                <span className="block text-sm font-medium">
+                  Remove local space
+                </span>
+                <span className="text-xs opacity-75">
+                  Delete this device&apos;s local keys and history.
+                </span>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {settingsTab === "themes" && (
+          <div className="space-y-3.5">
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="text-sm font-semibold">Custom nickname</p>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Personalize how your partner appears across this device.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className={`mb-1 block text-[11px] font-medium ${muted}`}>
+                    Partner nickname
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={prefs.partnerNickname || ""}
+                    onChange={(e) =>
+                      updatePushDisguise({ partnerNickname: e.target.value })
+                    }
+                    placeholder={partnerName || "e.g. My favorite person"}
+                    className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                  />
+                </div>
+                <div>
+                  <label className={`mb-1 block text-[11px] font-medium ${muted}`}>
+                    Personal bio note
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={prefs.myBio || ""}
+                    onChange={(e) =>
+                      updatePushDisguise({ myBio: e.target.value })
+                    }
+                    placeholder="Saved quietly on this device"
+                    className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold">Notification sound</p>
+                  <p className={`mt-0.5 text-xs ${muted}`}>
+                    Gentle synthesized tone played when new notes arrive.
+                  </p>
+                </div>
+                {(prefs.notificationSound || "chime") === "none" ? (
+                  <VolumeX size={16} className={muted} />
+                ) : (
+                  <Volume2 size={16} className={chatTheme.accentText} />
+                )}
+              </div>
+              <div
+                className={`mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 ${
+                  dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+                }`}
+              >
+                {(
+                  [
+                    { id: "chime", label: "Soft chime" },
+                    { id: "bell", label: "Warm bell" },
+                    { id: "none", label: "Silent" },
+                  ] as Array<{ id: NotificationSoundPreset; label: string }>
+                ).map((s) => {
+                  const active = (prefs.notificationSound || "chime") === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        updatePushDisguise({ notificationSound: s.id });
+                        playGentleSound(s.id);
+                      }}
+                      className={`whitespace-nowrap rounded-lg px-2 py-2 text-xs font-medium transition ${
+                        active
+                          ? dark
+                            ? "bg-[#31322d] text-white shadow-sm"
+                            : "bg-white text-[#24211b] shadow-sm"
+                          : muted
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              className={`relative space-y-2.5 overflow-hidden rounded-3xl border p-4 ${panel}`}
+            >
+              {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
+              <div className="relative z-10 space-y-2">
+                <p className={`text-[11px] font-medium ${muted}`}>
+                  Live preview
+                </p>
+                <div className="flex justify-start">
+                  <span
+                    className={`rounded-[18px] rounded-bl-md px-3.5 py-2 text-xs shadow-sm ${
+                      dark
+                        ? chatTheme.partnerBubbleDark
+                        : chatTheme.partnerBubbleLight
+                    }`}
+                  >
+                    Thinking of you today
+                  </span>
+                </div>
+                <div className="flex justify-end">
+                  <span
+                    className={`rounded-[18px] rounded-br-md px-3.5 py-2 text-xs shadow-sm ${
+                      dark ? chatTheme.myBubbleDark : chatTheme.myBubbleLight
+                    }`}
+                  >
+                    Always right here ❤️
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="text-sm font-semibold">Chat wallpaper</p>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Subtle repeating doodle background inside chat.
+              </p>
+              <div
+                className={`mt-3 grid grid-cols-2 gap-1 rounded-xl p-1 ${
+                  dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+                }`}
+              >
+                {(
+                  [
+                    { id: "as-doodle", label: "A & S doodle" },
+                    { id: "none", label: "Plain paper" },
+                  ] as const
+                ).map((w) => {
+                  const active = (prefs.chatWallpaper || "as-doodle") === w.id;
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => selectChatWallpaper(w.id)}
+                      aria-pressed={active}
+                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
+                        active
+                          ? dark
+                            ? "bg-[#31322d] text-white shadow-sm"
+                            : "bg-white text-[#24211b] shadow-sm"
+                          : muted
+                      }`}
+                    >
+                      {w.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold">Color theme</p>
+                <span className={`text-xs font-medium ${chatTheme.accentText}`}>
+                  {chatTheme.name}
+                </span>
+              </div>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Applies only inside the private chat.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {CHAT_THEMES.map((t) => {
+                  const selected = chatTheme.id === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => selectChatTheme(t.id)}
+                      aria-pressed={selected}
+                      className={`flex items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left text-xs transition-all active:scale-[0.98] ${
+                        selected
+                          ? dark
+                            ? "border-[#e6dccb] bg-white/10 font-semibold"
+                            : "border-[#24211b] bg-[#f4eee4] font-semibold"
+                          : dark
+                          ? "border-[#363732] hover:bg-white/[0.04]"
+                          : "border-[#e6ded2] hover:bg-[#f7f2ea]"
+                      }`}
+                    >
+                      <span
+                        className="h-5 w-5 shrink-0 rounded-full border border-black/15 shadow-inner"
+                        style={{ backgroundColor: t.swatch }}
+                      />
+                      <span className="truncate">{t.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {settingsTab === "privacy" && (
+          <div className="space-y-3.5">
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">Notifications</p>
+                  <p className={`mt-0.5 text-xs ${muted}`}>
+                    Never reveals text or sender details.
+                  </p>
+                </div>
+                {renderToggleSwitch(
+                  Boolean(prefs.notificationsEnabled),
+                  () => void toggleNotifications(),
+                  "Toggle notifications",
+                  notifBusy
+                )}
+              </div>
+
+              <div
+                className={`mt-3 space-y-1.5 rounded-2xl p-3 text-[11px] leading-relaxed ${
+                  dark ? "bg-[#171816]" : "bg-[#f3eee5]"
+                }`}
+              >
+                <p className="flex items-center justify-between gap-2">
+                  <span className={muted}>Open-tab alerts</span>
+                  <span className="font-medium">
+                    {notifPermission === "unsupported"
+                      ? "Unsupported"
+                      : notifPermission === "denied"
+                      ? "Blocked"
+                      : prefs.notificationsEnabled
+                      ? "Active"
+                      : "Off"}
+                  </span>
+                </p>
+                <p className="flex items-center justify-between gap-2">
+                  <span className={muted}>Web Push</span>
+                  <span className="font-medium">
+                    {pushConfig.pushConfigured
+                      ? pushActive
+                        ? "Subscribed"
+                        : platformInfo.supportsPush
+                        ? "Ready"
+                        : "Unavailable"
+                      : "No VAPID keys"}
+                  </span>
+                </p>
+                {platformInfo.isIos && !platformInfo.isStandalone && (
+                  <p className="pt-1 text-amber-600 dark:text-amber-400">
+                    On iOS, add to Home Screen first (Share → Add to Home Screen).
+                  </p>
+                )}
+              </div>
+
+              {/* Lock screen notification cover preview */}
+              <div className={`mt-4 border-t pt-3.5 ${dark ? "border-white/10" : "border-black/10"}`}>
+                <p className="text-xs font-semibold">Lock-screen cover wording</p>
+                <div
+                  className={`mt-2 flex items-center gap-3 rounded-2xl border p-3 ${
+                    dark
+                      ? "border-[#363732] bg-[#181917]"
+                      : "border-[#e6ded2] bg-white"
+                  }`}
+                >
+                  <span
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      dark ? "bg-[#2c2d29] text-[#d5cab6]" : "bg-[#efe9de] text-[#5a5345]"
+                    }`}
+                  >
+                    <BookOpen size={16} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold">
+                      {resolvePushCover(prefs).title}
+                    </p>
+                    <p className={`truncate text-[11px] ${muted}`}>
+                      {resolvePushCover(prefs).body}
+                    </p>
+                  </div>
+                  <span className={`shrink-0 text-[10px] ${muted}`}>now</span>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "default", label: "Default" },
+                      { id: "journal", label: "Journal" },
+                      { id: "notes", label: "Study Notes" },
+                      { id: "backup", label: "Backup" },
+                      { id: "custom", label: "Custom" },
+                    ] as Array<{ id: PushDisguisePreset; label: string }>
+                  ).map((opt) => {
+                    const active =
+                      (prefs.pushDisguisePreset || "default") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          updatePushDisguise({ pushDisguisePreset: opt.id })
+                        }
+                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition ${
+                          active
+                            ? `text-white ${chatTheme.accentBg}`
+                            : dark
+                            ? "border border-[#3a3b35] bg-[#2c2d29]"
+                            : "border border-[#dfd7c9] bg-[#f5f0e7]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {prefs.pushDisguisePreset === "custom" && (
+                  <div className="mt-2.5 grid grid-cols-1 gap-2">
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={prefs.pushCustomTitle || ""}
+                      onChange={(e) =>
+                        updatePushDisguise({
+                          pushCustomTitle: e.target.value,
+                        })
+                      }
+                      placeholder="Cover title (e.g. Reading List)"
+                      className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                    />
+                    <input
+                      type="text"
+                      maxLength={96}
+                      value={prefs.pushCustomBody || ""}
+                      onChange={(e) =>
+                        updatePushDisguise({
+                          pushCustomBody: e.target.value,
+                        })
+                      }
+                      placeholder="Cover text (e.g. Bookmark synced)"
+                      className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <p className="flex items-center gap-1.5 text-sm font-semibold">
+                <Timer size={15} /> Disappearing messages
+              </p>
+              <p className={`mt-1 text-xs ${muted}`}>
+                Auto-delete new messages on both phones after this time.
+              </p>
+              <div
+                className={`mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 ${
+                  dark ? "bg-[#171816]" : "bg-[#f1ece3]"
+                }`}
+              >
+                {[
+                  { sec: 0, label: "Off" },
+                  { sec: 86400, label: "24 hours" },
+                  { sec: 604800, label: "7 days" },
+                ].map((opt) => {
+                  const active = (prefs.disappearAfterSec || 0) === opt.sec;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => selectDisappearTimer(opt.sec)}
+                      className={`rounded-lg px-2 py-2 text-xs font-medium transition ${
+                        active
+                          ? dark
+                            ? "bg-[#31322d] text-white shadow-sm"
+                            : "bg-white text-[#24211b] shadow-sm"
+                          : muted
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={`rounded-3xl border p-4 ${panel}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">Auto-lock on hide</p>
+                  <p className={`mt-0.5 text-xs ${muted}`}>
+                    Returns to journal when you switch apps.
+                  </p>
+                </div>
+                {renderToggleSwitch(
+                  Boolean(prefs.autoLockOnHide),
+                  toggleAutoLockOnHide,
+                  "Toggle auto-lock on hide"
+                )}
+              </div>
+            </div>
+
+            <div className={`space-y-4 rounded-3xl border p-4 ${panel}`}>
+              <div>
+                <p className="text-sm font-semibold">
+                  PINs, Decoy Notes &amp; Fake AI
+                </p>
+                <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
+                  Gesture unlock: tap the sparkle icon 3 times, then hold the
+                  top-left book icon for 1 second.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium">
+                    Hard gesture unlock (no PIN)
+                  </span>
+                  {renderToggleSwitch(
+                    Boolean(disguiseConfig.gestureUnlockEnabled),
+                    () =>
+                      updateDisguise({
+                        gestureUnlockEnabled: !disguiseConfig.gestureUnlockEnabled,
+                      }),
+                    "Toggle gesture unlock"
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium">
+                    Wrong PIN opens decoy notes
+                  </span>
+                  {renderToggleSwitch(
+                    Boolean(disguiseConfig.anyWrongPinOpensDecoy),
+                    () =>
+                      updateDisguise({
+                        anyWrongPinOpensDecoy: !disguiseConfig.anyWrongPinOpensDecoy,
+                      }),
+                    "Toggle decoy on wrong PIN"
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className={`mb-1 block text-[10px] font-medium ${muted}`}>
+                    Real PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={newRealPin}
+                    onChange={(e) =>
+                      setNewRealPin(e.target.value.replace(/\D/g, "").slice(0, 4))
+                    }
+                    placeholder="••••"
+                    className={`w-full rounded-xl border px-2 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
+                  />
+                </div>
+                <div>
+                  <label className={`mb-1 block text-[10px] font-medium ${muted}`}>
+                    Decoy {disguiseConfig.decoyPinHash ? "· set" : ""}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={newDecoyPin}
+                    onChange={(e) =>
+                      setNewDecoyPin(e.target.value.replace(/\D/g, "").slice(0, 4))
+                    }
+                    placeholder="••••"
+                    className={`w-full rounded-xl border px-2 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
+                  />
+                </div>
+                <div>
+                  <label className={`mb-1 block text-[10px] font-medium ${muted}`}>
+                    Fake AI {disguiseConfig.fakeAiPinHash ? "· set" : ""}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={newFakeAiPin}
+                    onChange={(e) =>
+                      setNewFakeAiPin(e.target.value.replace(/\D/g, "").slice(0, 4))
+                    }
+                    placeholder="••••"
+                    className={`w-full rounded-xl border px-2 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void saveSecurityPins()}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-medium text-white ${chatTheme.accentBg}`}
+                >
+                  Save PIN changes
+                </button>
+                {disguiseConfig.decoyPinHash && (
+                  <button
+                    type="button"
+                    onClick={() => updateDisguise({ decoyPinHash: "" })}
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      dark ? "border-[#3c3d37]" : "border-[#dcd3c5]"
+                    } ${muted}`}
+                  >
+                    Clear Decoy
+                  </button>
+                )}
+                {disguiseConfig.fakeAiPinHash && (
+                  <button
+                    type="button"
+                    onClick={() => updateDisguise({ fakeAiPinHash: "" })}
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      dark ? "border-[#3c3d37]" : "border-[#dcd3c5]"
+                    } ${muted}`}
+                  >
+                    Clear AI
+                  </button>
+                )}
+              </div>
+              {pinSettingsStatus && (
+                <p className={`text-xs ${muted}`}>{pinSettingsStatus}</p>
+              )}
+
+              <div
+                className={`space-y-2.5 rounded-2xl p-3.5 ${
+                  dark ? "bg-[#171816]" : "bg-[#f3eee5]"
+                }`}
+              >
+                <p className="text-xs font-semibold tabular-nums">
+                  Decoy notes ({decoyNotesList.length})
+                </p>
+                <div className="space-y-1.5">
+                  {decoyNotesList.map((dn) => (
+                    <div
+                      key={dn.id}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate">{dn.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeDecoyNoteFromSettings(dn.id)}
+                        className="shrink-0 text-red-500 underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-1.5 pt-1">
+                  <input
+                    value={decoyTitleDraft}
+                    onChange={(e) => setDecoyTitleDraft(e.target.value)}
+                    placeholder="New decoy note title"
+                    className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                  />
+                  <input
+                    value={decoyBodyDraft}
+                    onChange={(e) => setDecoyBodyDraft(e.target.value)}
+                    placeholder="Decoy note text"
+                    className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={addDecoyNoteFromSettings}
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-medium ${
+                      dark
+                        ? "border-[#3f403a] hover:bg-white/5"
+                        : "border-[#c7bdac] hover:bg-black/5"
+                    }`}
+                  >
+                    Add decoy note
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <main
@@ -3111,7 +4024,9 @@ export default function Home() {
         isFixedViewport
           ? "fixed inset-x-0 top-0 flex h-[100dvh] flex-col overflow-hidden overscroll-none"
           : "min-h-[100dvh]"
-      } ${shell} transition-colors`}
+      } ${shell} ${
+        dark ? "ls-ambient-dark" : "ls-ambient-light"
+      } transition-colors duration-200`}
     >
       {activeCall && secret && profile && (
         <CallOverlay
@@ -3215,154 +4130,115 @@ export default function Home() {
         </div>
       )}
 
+      {confirmResetOpen && (
+        <div
+          onClick={() => setConfirmResetOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Remove local space confirmation"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-[380px] rounded-[28px] border p-6 shadow-2xl ${panel}`}
+          >
+            <h2 className="font-display text-xl font-medium">
+              Remove local space?
+            </h2>
+            <p className={`mt-2 text-xs leading-relaxed ${muted}`}>
+              This permanently clears your local encryption keys and saved message
+              history from this device. Your partner&apos;s device is unaffected.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmResetOpen(false)}
+                className={`rounded-xl px-4 py-2 text-xs font-medium ${muted}`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void resetSpace()}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-red-700 active:scale-95"
+              >
+                Remove space
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div
-        className={`mx-auto flex w-full max-w-[540px] flex-col px-4 sm:px-5 ${
+        className={`mx-auto flex w-full ${containerMaxWidth} flex-col px-3 transition-[max-width] duration-200 sm:px-5 ${
           isFixedViewport
-            ? "min-h-0 flex-1 overflow-hidden pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:pt-4"
-            : "min-h-[100dvh] pb-5 pt-5 sm:pb-7 sm:pt-7"
+            ? "min-h-0 flex-1 overflow-hidden pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2.5 sm:pt-3.5"
+            : "min-h-[100dvh] pb-6 pt-5 sm:pb-8 sm:pt-7"
         }`}
       >
-        <header
-          className={`flex shrink-0 items-center justify-between ${
-            isFixedViewport ? "mb-2.5" : "mb-5 sm:mb-6"
-          }`}
-        >
-          <button
-            type="button"
-            onClick={handleSecretTriggerTap}
-            onPointerDown={handleBookPointerDown}
-            onPointerUp={clearBookHoldTimer}
-            onPointerLeave={clearBookHoldTimer}
-            onPointerCancel={clearBookHoldTimer}
-            onContextMenu={(e) => e.preventDefault()}
-            className="flex select-none items-center gap-2.5 rounded-full text-left"
-            aria-label="Little Space home"
+        {!isUnlockedWorkspace && (
+          <header
+            className={`flex shrink-0 items-center justify-between gap-4 ${
+              isFixedViewport ? "mb-3" : "mb-6 sm:mb-8"
+            }`}
           >
-            <span
-              className={`flex h-10 w-10 items-center justify-center rounded-2xl ${
-                dark ? "bg-[#444239]" : "bg-[#e9e1d4]"
-              }`}
-            >
-              <BookOpen size={19} />
-            </span>
-            <span>
-              <span className="block text-[15px] font-semibold tracking-tight">
-                little space
-              </span>
-              <span
-                className={`block text-[10px] uppercase tracking-[.16em] ${muted}`}
-              >
-                a quiet corner
-              </span>
-            </span>
-          </button>
-
-          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                const next = !dark;
-                setDark(next);
-                saveThemeDark(next);
-              }}
-              className={`rounded-full p-2.5 ${
-                dark ? "hover:bg-[#373832]" : "hover:bg-[#eae5dc]"
-              }`}
-              aria-label="Toggle theme"
+              onClick={handleSecretTriggerTap}
+              onPointerDown={handleBookPointerDown}
+              onPointerUp={clearBookHoldTimer}
+              onPointerLeave={clearBookHoldTimer}
+              onPointerCancel={clearBookHoldTimer}
+              onContextMenu={(e) => e.preventDefault()}
+              className="flex select-none items-center gap-3 rounded-2xl text-left transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5a5345]/40"
+              aria-label="Little Space home"
             >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+              <span
+                className={`flex h-10 w-10 items-center justify-center rounded-2xl border shadow-sm transition-colors ${
+                  dark
+                    ? "border-[#363732] bg-[#242521] text-[#e2d8c5]"
+                    : "border-[#e3dbce] bg-[#fffdf9] text-[#5a5345]"
+                }`}
+              >
+                <BookOpen size={18} />
+              </span>
+              <span className="font-display text-[19px] font-medium tracking-tight whitespace-nowrap">
+                little space
+              </span>
             </button>
-            {secret && screen !== "chat" && (
+
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
-                  setScreen(screen === "settings" ? "chat" : "settings");
+                  const next = !dark;
+                  setDark(next);
+                  saveThemeDark(next);
                 }}
-                className={`relative rounded-full p-2.5 ${
-                  dark ? "hover:bg-[#373832]" : "hover:bg-[#eae5dc]"
+                className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
+                  dark ? "hover:bg-white/10" : "hover:bg-black/5"
                 }`}
-                aria-label="Settings"
+                aria-label="Toggle theme"
               >
-                <MoreHorizontal size={20} />
-                {unreadCount > 0 && (
-                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#8c6e4e]" />
-                )}
+                {dark ? <Sun size={18} /> : <Moon size={18} />}
               </button>
-            )}
-          </div>
-        </header>
+            </div>
+          </header>
+        )}
 
-        {/* Innocent Journal Cover — shows NO chat, NO lock box, NO setup buttons */}
+        {/* Innocent Editorial Journal Cover — shows NO chat, NO lock box, NO setup buttons */}
         {screen === "home" && (
-          <section className="flex flex-1 flex-col">
-            <div className="mb-7 mt-3">
-              <p
-                className={`mb-2 text-xs uppercase tracking-[.2em] ${muted}`}
-              >
-                Your journal ·{" "}
-                {new Date().toLocaleDateString(undefined, {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                })}
-              </p>
-              <h1 className="text-[34px] font-semibold leading-[1.12] tracking-[-.04em]">
-                A little room
-                <br />
-                to breathe.
-              </h1>
-              <p
-                className={`mt-3 max-w-[310px] text-sm leading-relaxed ${muted}`}
-              >
-                Collect your thoughts, keep small moments, and make space for
-                what matters.
-              </p>
-            </div>
-            <div
-              className={`rounded-[28px] border p-5 shadow-sm transition ${panel}`}
-            >
-              <div className="mb-4 flex items-center justify-between">
-                <span
-                  className={`text-[11px] font-semibold uppercase tracking-[.17em] ${muted}`}
-                >
-                  Today&apos;s page
-                </span>
-                <button
-                  type="button"
-                  onClick={handleSparkleGestureTap}
-                  aria-label="Page sparkle"
-                  className={`rounded-full p-1 ${muted}`}
-                >
-                  <Sparkles size={16} />
-                </button>
-              </div>
-              <textarea
-                value={notes}
-                onChange={(e) => {
-                  setNotes(e.target.value);
-                  localStorage.setItem("ls-journal-note", e.target.value);
-                }}
-                rows={8}
-                className={`w-full resize-none bg-transparent text-[15px] leading-7 outline-none ${
-                  dark ? "text-[#eee9df]" : "text-[#514c42]"
-                }`}
-                placeholder="Write a little something…"
-              />
-              <div
-                className={`mt-3 flex items-center justify-between border-t pt-3 ${
-                  dark ? "border-[#41413c]" : "border-[#eee8de]"
-                }`}
-              >
-                <span className={`text-[10px] ${muted}`}>
-                  A note just for this device
-                </span>
-                <span className={`text-[10px] ${muted}`}>Saved here</span>
-              </div>
-            </div>
-            <p className={`mt-auto pt-8 text-center text-[10px] ${muted}`}>
-              Little Space · Keep the small things close.
-            </p>
-          </section>
+          <JournalCover
+            dark={dark}
+            panelClass={panel}
+            mutedClass={muted}
+            notes={notes}
+            onNotesChange={(val) => {
+              setNotes(val);
+              localStorage.setItem("ls-journal-note", val);
+            }}
+            onSparkleTap={handleSparkleGestureTap}
+          />
         )}
 
         {/* Decoy Notes (opened on wrong PIN or Decoy Notes PIN) */}
@@ -3397,26 +4273,28 @@ export default function Home() {
 
         {/* Hidden First-Time Setup */}
         {screen === "setup" && (
-          <section className="my-auto space-y-5">
+          <section className="ls-fade-up my-auto space-y-6">
             <div className="text-center">
               <div
-                className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-[20px] ${
-                  dark ? "bg-[#444239]" : "bg-[#e9e1d4]"
+                className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-[22px] border shadow-sm ${
+                  dark
+                    ? "border-[#3a3b35] bg-[#242521] text-[#e2d8c5]"
+                    : "border-[#e3dbce] bg-[#fffdf9] text-[#5a5345]"
                 }`}
               >
-                <KeyRound size={24} />
+                <KeyRound size={22} />
               </div>
-              <h1 className="text-2xl font-semibold tracking-tight">
+              <h1 className="font-display text-3xl font-medium tracking-tight">
                 A space for two.
               </h1>
-              <p className={`mt-1.5 text-sm ${muted}`}>
-                Create a private space or join with an invitation code.
+              <p className={`mt-2 text-sm ${muted}`}>
+                Create a private room or join with an invitation code.
               </p>
             </div>
-            <div className={`rounded-3xl border p-5 ${panel}`}>
+            <div className={`rounded-[30px] border p-6 shadow-sm backdrop-blur-xl ${panel}`}>
               <div
-                className={`mb-4 grid grid-cols-2 rounded-xl p-1 ${
-                  dark ? "bg-[#20211f]" : "bg-[#f2eee6]"
+                className={`mb-5 grid grid-cols-2 rounded-2xl p-1 ${
+                  dark ? "bg-[#171816]" : "bg-[#f1ece3]"
                 }`}
               >
                 <button
@@ -3425,11 +4303,11 @@ export default function Home() {
                     setMode("create");
                     setError("");
                   }}
-                  className={`rounded-lg py-2 text-sm ${
+                  className={`rounded-xl py-2.5 text-sm font-medium transition-all ${
                     mode === "create"
                       ? dark
-                        ? "bg-[#45453e]"
-                        : "bg-white shadow-sm"
+                        ? "bg-[#31322d] text-white shadow-sm"
+                        : "bg-white text-[#24211b] shadow-sm"
                       : muted
                   }`}
                 >
@@ -3441,30 +4319,30 @@ export default function Home() {
                     setMode("join");
                     setError("");
                   }}
-                  className={`rounded-lg py-2 text-sm ${
+                  className={`rounded-xl py-2.5 text-sm font-medium transition-all ${
                     mode === "join"
                       ? dark
-                        ? "bg-[#45453e]"
-                        : "bg-white shadow-sm"
+                        ? "bg-[#31322d] text-white shadow-sm"
+                        : "bg-white text-[#24211b] shadow-sm"
                       : muted
                   }`}
                 >
                   Join space
                 </button>
               </div>
-              <label className={`mb-1 block text-xs font-medium ${muted}`}>
+              <label className={`mb-1.5 block text-xs font-medium ${muted}`}>
                 Your name
               </label>
               <input
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
                 maxLength={24}
-                placeholder="How she sees you"
-                className={`mb-4 w-full rounded-xl border px-4 py-3 text-sm outline-none focus:border-[#a99a81] ${field}`}
+                placeholder="How they see you"
+                className={`mb-4 w-full rounded-2xl border px-4 py-3 text-sm outline-none transition focus:border-[#9d907a] ${field}`}
               />
               {mode === "join" && (
                 <>
-                  <label className={`mb-1 block text-xs font-medium ${muted}`}>
+                  <label className={`mb-1.5 block text-xs font-medium ${muted}`}>
                     Invitation code
                   </label>
                   <input
@@ -3473,37 +4351,55 @@ export default function Home() {
                     placeholder="Paste the code you received"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    className={`mb-4 w-full rounded-xl border px-4 py-3 text-sm outline-none focus:border-[#a99a81] ${field}`}
+                    className={`mb-4 w-full rounded-2xl border px-4 py-3 font-mono text-sm outline-none transition focus:border-[#9d907a] ${field}`}
                   />
                 </>
               )}
-              <label className={`mb-1 block text-xs font-medium ${muted}`}>
-                Quick 4-digit PIN (for this phone)
+              <label className={`mb-1.5 block text-xs font-medium ${muted}`}>
+                Quick 4-digit PIN (for this device)
               </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={4}
-                value={setupPin}
-                onChange={(e) =>
-                  setSetupPin(e.target.value.replace(/\D/g, "").slice(0, 4))
-                }
-                placeholder="4 digits (e.g. 2580)"
-                className={`w-full rounded-xl border px-4 py-3 text-center font-mono text-lg tracking-[0.5em] outline-none focus:border-[#a99a81] ${field}`}
-              />
-              <p className={`mt-2 text-[11px] leading-relaxed ${muted}`}>
-                Only you and she can pair into this space. Tap the book icon 3
-                times on the journal cover to open this PIN pad anytime.
+              <div className="relative">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={4}
+                  value={setupPin}
+                  onChange={(e) =>
+                    setSetupPin(e.target.value.replace(/\D/g, "").slice(0, 4))
+                  }
+                  placeholder="4 digits"
+                  className={`w-full rounded-2xl border px-4 py-3.5 text-center font-mono text-xl tracking-[0.6em] tabular-nums outline-none transition focus:border-[#9d907a] ${field}`}
+                />
+              </div>
+              <div className="mt-2.5 flex justify-center gap-2.5" aria-hidden="true">
+                {[0, 1, 2, 3].map((i) => (
+                  <span
+                    key={i}
+                    className={`h-1.5 w-8 rounded-full transition-colors ${
+                      i < setupPin.length
+                        ? dark
+                          ? "bg-[#e2d8c5]"
+                          : "bg-[#5a5345]"
+                        : dark
+                        ? "bg-white/10"
+                        : "bg-black/10"
+                    }`}
+                  />
+                ))}
+              </div>
+              <p className={`mt-4 text-xs leading-relaxed ${muted}`}>
+                Only two devices can pair into this space. Tap the top-left book
+                icon 3 times on the journal cover to unlock anytime.
               </p>
-              {error && <p className="mt-3 text-xs text-red-500">{error}</p>}
+              {error && <p className="mt-3 text-xs font-medium text-red-500">{error}</p>}
               <button
                 type="button"
                 disabled={busy}
                 onClick={() =>
                   mode === "create" ? void createSpace() : void joinSpace()
                 }
-                className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-[#625b4d] px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50"
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#5a5345] px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-[#4e473b] active:scale-[0.99] disabled:opacity-50"
               >
                 {busy
                   ? "Please wait…"
@@ -3515,7 +4411,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => setScreen("home")}
-                className={`mt-3 w-full text-center text-xs ${muted}`}
+                className={`mt-3 w-full py-1.5 text-center text-xs transition hover:text-current ${muted}`}
               >
                 Back to journal
               </button>
@@ -3524,32 +4420,32 @@ export default function Home() {
         )}
 
         {screen === "invite" && secret && (
-          <section className="my-auto space-y-5">
+          <section className="ls-fade-up my-auto space-y-6">
             <div className="text-center">
               <div
-                className={`mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-[22px] ${
-                  dark ? "bg-[#444239]" : "bg-[#e9e1d4]"
+                className={`mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-[24px] border shadow-sm ${
+                  dark
+                    ? "border-[#3a3b35] bg-[#242521] text-rose-300"
+                    : "border-[#e3dbce] bg-[#fffdf9] text-rose-500"
                 }`}
               >
-                <Heart size={27} />
+                <Heart size={26} className="fill-rose-500/20" />
               </div>
-              <h1 className="text-3xl font-semibold tracking-tight">
+              <h1 className="font-display text-3xl font-medium tracking-tight">
                 Your space is ready.
               </h1>
-              <p className={`mt-2 text-sm ${muted}`}>
-                Send this invitation code to her privately. Once she joins, the
-                room locks to just the two of you.
+              <p className={`mx-auto mt-2 max-w-[360px] text-sm leading-relaxed ${muted}`}>
+                Send this invitation code privately. Once your partner joins,
+                the room locks to just the two of you.
               </p>
             </div>
-            <div className={`rounded-3xl border p-5 ${panel}`}>
-              <p
-                className={`mb-2 text-center text-[10px] uppercase tracking-[.18em] ${muted}`}
-              >
+            <div className={`rounded-[30px] border p-6 shadow-sm backdrop-blur-xl ${panel}`}>
+              <p className={`mb-2.5 text-center text-xs font-medium ${muted}`}>
                 Private invitation code
               </p>
               <div
-                className={`break-all rounded-xl px-3 py-4 text-center font-mono text-[17px] tracking-wider ${
-                  dark ? "bg-[#20211f]" : "bg-[#f3efe7]"
+                className={`break-all rounded-2xl px-4 py-5 text-center font-mono text-[17px] tracking-wider tabular-nums ${
+                  dark ? "bg-[#171816]" : "bg-[#f3eee5]"
                 }`}
               >
                 {secret.code}
@@ -3557,1229 +4453,647 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => void copyCode()}
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[#b9ad99] px-4 py-3 text-sm"
+                className={`mt-4 flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-3 text-sm font-medium transition-colors ${
+                  dark
+                    ? "border-[#3d3e38] hover:bg-white/5"
+                    : "border-[#cfc6b7] hover:bg-[#f4eee4]"
+                }`}
               >
                 <Copy size={16} /> Copy invitation code
               </button>
               {notice && (
-                <p className={`mt-2 text-center text-xs ${muted}`}>{notice}</p>
+                <p className={`mt-2.5 text-center text-xs ${muted}`}>{notice}</p>
               )}
             </div>
             <button
               type="button"
               onClick={() => setScreen("chat")}
-              className="w-full rounded-xl bg-[#625b4d] px-4 py-3.5 text-sm font-semibold text-white"
+              className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#5a5345] px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-[#4e473b] active:scale-[0.99]"
             >
-              Continue to chat{" "}
-              <ChevronRight className="ml-1 inline" size={17} />
+              Continue to chat
+              <ChevronRight size={17} />
             </button>
           </section>
         )}
 
-        {/* WhatsApp-like Private Two-Person Chat */}
-        {screen === "chat" && secret && profile && (
-          <section className="flex min-h-0 flex-1 flex-col">
-            <div
-              className={`mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2 shadow-sm backdrop-blur-md transition ${panel}`}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsTab("info");
-                  setScreen("settings");
+        {/* Unlocked Private Sanctuary Shell — Desktop Side Rail + Active View + Mobile Bottom Nav */}
+        {isUnlockedWorkspace && secret && profile && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+              <DesktopSideNav
+                active={activeSection}
+                onSelect={(s) => setScreen(s)}
+                onLock={() => void lockSpace()}
+                onToggleDark={() => {
+                  const next = !dark;
+                  setDark(next);
+                  saveThemeDark(next);
                 }}
-                aria-label="Open space options"
-                className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1 py-0.5 text-left transition ${
-                  dark ? "hover:bg-white/5" : "hover:bg-black/5"
-                }`}
-              >
-                <div
-                  className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm ring-2 ${
-                    dark ? "ring-white/10" : "ring-white/80"
-                  } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
-                >
-                  <Heart size={18} />
-                  {partnerOnline && (
-                    <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="truncate text-sm font-semibold">
-                      {partnerDisplay}
-                    </p>
-                    {unreadCount > 0 && (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${chatTheme.accentBg}`}
-                      >
-                        {unreadCount}
-                      </span>
-                    )}
-                    <ChevronRight size={13} className={`shrink-0 opacity-50 ${muted}`} />
-                  </div>
-                  <p
-                    className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${muted}`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        partnerTyping
-                          ? "bg-emerald-500 animate-pulse"
-                          : online
-                          ? "bg-emerald-500"
-                          : "bg-amber-500"
-                      }`}
-                    />
-                    <span className="truncate">
-                      {partnerTyping
-                        ? "typing…"
-                        : partnerOnline
-                        ? `online${daysTogether ? ` · Day ${daysTogether}` : " · tap for info"}`
-                        : online
-                        ? syncing
-                          ? "syncing…"
-                          : daysTogether
-                          ? `Day ${daysTogether} together`
-                          : "encrypted · tap for info"
-                        : "offline · tap for info"}
-                    </span>
-                  </p>
-                </div>
-              </button>
-
-              <div className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => void sendThinkingOfYou()}
-                  className={`rounded-full p-2 text-rose-500 transition active:scale-90 ${
-                    dark ? "hover:bg-[#373832]" : "hover:bg-[#f0ebe2]"
-                  }`}
-                  aria-label="Send thinking of you"
-                  title="Thinking of you ♥"
-                >
-                  <Heart size={16} className="fill-rose-500/20" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startCall("audio")}
-                  className={`rounded-full p-2 ${
-                    dark ? "hover:bg-[#373832]" : "hover:bg-[#f0ebe2]"
-                  }`}
-                  aria-label="Voice call"
-                  title="Voice call"
-                >
-                  <Phone size={17} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startCall("video")}
-                  className={`rounded-full p-2 ${
-                    dark ? "hover:bg-[#373832]" : "hover:bg-[#f0ebe2]"
-                  }`}
-                  aria-label="Video call"
-                  title="Video call"
-                >
-                  <Video size={18} />
-                </button>
-              </div>
-            </div>
-
-            {(romanticMeta.pinnedNote || warmBanner) && (
-              <div className="mb-1.5 flex shrink-0 flex-col gap-1">
-                {warmBanner && (
-                  <div
-                    role="status"
-                    className={`flex items-center justify-center gap-1.5 rounded-full border px-3 py-1 text-center text-[11px] font-medium shadow-sm backdrop-blur-md ${
-                      dark
-                        ? "border-rose-400/30 bg-rose-950/60 text-rose-200"
-                        : "border-rose-200 bg-rose-50/90 text-rose-700"
-                    }`}
-                  >
-                    <Heart size={12} className="fill-rose-500 text-rose-500" />
-                    <span>{warmBanner}</span>
-                  </div>
-                )}
-                {romanticMeta.pinnedNote && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsTab("info");
-                      setScreen("settings");
-                    }}
-                    className={`flex items-center justify-center gap-1.5 truncate rounded-xl border px-3 py-1 text-[11px] italic backdrop-blur-sm ${panel}`}
-                  >
-                    <Sparkles size={11} className="shrink-0 opacity-70" />
-                    <span className="truncate">{romanticMeta.pinnedNote}</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="relative min-h-0 flex-1 overflow-hidden">
-              {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
-              {floatingHearts.length > 0 && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
-                >
-                  {floatingHearts.map((h) => (
-                    <span
-                      key={h.id}
-                      style={{ left: `${h.left}%` }}
-                      className="ls-float-heart absolute bottom-6 text-rose-500"
-                    >
-                      <Heart size={18} className="fill-rose-500" />
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div
-                ref={chatScrollRef}
-                onScroll={handleChatScroll}
-                className="relative z-10 h-full space-y-2.5 overflow-y-auto overscroll-contain pb-2 pr-0.5"
-                aria-live="polite"
-              >
-              {messages.length === 0 && (
-                <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center">
-                  <div
-                    className={`mb-4 flex h-14 w-14 items-center justify-center rounded-full ${
-                      dark ? "bg-[#30312d]" : "bg-[#ebe6dc]"
-                    }`}
-                  >
-                    <MessageCircle size={22} className={muted} />
-                  </div>
-                  <p className="text-sm font-medium">Just the two of you.</p>
-                  <p
-                    className={`mt-1 max-w-[240px] text-xs leading-relaxed ${muted}`}
-                  >
-                    Send a message, photo, or start a voice or video call.
-                  </p>
-                </div>
-              )}
-
-              {hasOlderMessages && (
-                <div className="flex justify-center py-1">
-                  <button
-                    type="button"
-                    onClick={loadOlderMessages}
-                    className={`rounded-full px-3 py-1 text-[11px] ${
-                      dark
-                        ? "bg-[#30312d] text-[#aaa79e]"
-                        : "bg-[#ebe6dc] text-[#787266]"
-                    }`}
-                  >
-                    Load older messages ({messages.length - visibleMessages.length} more)
-                  </button>
-                </div>
-              )}
-
-              {visibleMessages.map((message, idx) => {
-                const prev = idx > 0 ? visibleMessages[idx - 1] : null;
-                const showDate =
-                  !prev ||
-                  new Date(prev.createdAt).toDateString() !==
-                    new Date(message.createdAt).toDateString();
-
-                return (
-                  <MessageBubble
-                    key={message.id}
-                    message={message}
-                    showDate={showDate}
-                    myRole={profile.role}
-                    partnerDisplay={partnerDisplay}
-                    code={secret.code}
-                    dark={dark}
-                    theme={chatTheme}
-                    mutedClass={muted}
-                    menuOpen={openMenuMessageId === message.id}
-                    highlighted={highlightedMessageId === message.id}
-                    cachedMediaUrl={
-                      message.media
-                        ? mediaUrlCacheRef.current.get(message.media.mediaId)
-                        : undefined
-                    }
-                    onCacheMediaUrl={cacheMediaUrl}
-                    onPreviewImage={handlePreviewImage}
-                    onOpenViewOnce={openViewOncePhoto}
-                    onSaveImage={handleSaveBubbleImage}
-                    onReply={handleStartReply}
-                    onJumpToMessage={jumpToMessage}
-                    onEdit={handleStartEdit}
-                    onRetry={retryMessage}
-                    onReact={toggleReaction}
-                    onToggleStar={toggleStarMessage}
-                    onUnsend={unsendMessage}
-                    onToggleMenu={setOpenMenuMessageId}
-                  />
-                );
-              })}
-
-              {partnerTyping && (
-                <div
-                  className="flex items-end justify-start pt-0.5"
-                  aria-label={`${partnerDisplay} is typing`}
-                >
-                  <div
-                    className={`inline-flex items-center gap-1 rounded-2xl rounded-bl-sm px-4 py-3 ${
-                      dark
-                        ? chatTheme.partnerBubbleDark
-                        : chatTheme.partnerBubbleLight
-                    }`}
-                  >
-                    <span
-                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                      style={{ animationDelay: "0ms" }}
-                    />
-                    <span
-                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                      style={{ animationDelay: "160ms" }}
-                    />
-                    <span
-                      className="ls-typing-dot h-2 w-2 rounded-full bg-current"
-                      style={{ animationDelay: "320ms" }}
-                    />
-                  </div>
-                </div>
-              )}
-              </div>
-            </div>
-
-            {(unreadCount > 0 || showScrollBottom) && (
-              <div className="my-1.5 flex shrink-0 justify-center">
-                <button
-                  type="button"
-                  onClick={() => scrollToBottom(true)}
-                  aria-label={unreadCount > 0 ? "Jump to new messages" : "Scroll to latest"}
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-sm transition active:scale-95 ${
-                    unreadCount > 0
-                      ? `text-white ${chatTheme.accentBg}`
-                      : dark
-                      ? "border border-[#41413c] bg-[#2b2c29]/90 text-[#eee9df] backdrop-blur-md"
-                      : "border border-[#e5ddd0] bg-white/90 text-[#292821] backdrop-blur-md"
-                  }`}
-                >
-                  <ArrowDown size={13} />
-                  <span>
-                    {unreadCount > 0
-                      ? `${unreadCount} new ${
-                          unreadCount === 1 ? "message" : "messages"
-                        }`
-                      : "Latest"}
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {notice && (
-              <p className={`mb-1 shrink-0 text-center text-xs ${muted}`}>
-                {notice}
-              </p>
-            )}
-
-            <ChatComposer
-              dark={dark}
-              panelClass={panel}
-              mutedClass={muted}
-              accentClass={chatTheme.accentBg}
-              myRole={profile.role}
-              partnerDisplay={partnerDisplay}
-              draftStorageRoom={profile.roomFingerprint}
-              replyingTo={replyingTo}
-              editingMessage={editingMessage}
-              uploadingMedia={uploadingMedia}
-              onCancelReply={() => setReplyingTo(null)}
-              onCancelEdit={() => setEditingMessage(null)}
-              onTyping={sendTypingSignal}
-              onSendText={(txt) => void sendTextMessage(txt)}
-              onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
-              onPickImage={(file, caption, viewOnce) =>
-                void handleImagePicked(file, caption, viewOnce)
-              }
-              onSendAudio={(bytes, mime, dur) =>
-                void handleAudioRecorded(bytes, mime, dur)
-              }
-              onMediaPickerOpen={handleMediaPickerOpen}
-              onMediaPickerClose={handleMediaPickerClose}
-              onMicError={(msg) => showTempNotice(msg, 3200)}
-            />
-          </section>
-        )}
-
-        {/* Categorized Space Page (replaces popups) */}
-        {screen === "settings" && secret && profile && (
-          <section className="space-y-4 pb-6">
-            <div className="flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setScreen("chat")}
-                className={`flex items-center gap-2 text-sm ${muted}`}
-              >
-                <ArrowLeft size={16} /> Back to chat
-                {unreadCount > 0 && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${chatTheme.accentBg}`}
-                  >
-                    {unreadCount} new
-                  </span>
-                )}
-              </button>
-            </div>
-
-            <div className={`flex items-center gap-3 rounded-2xl border p-3.5 ${panel}`}>
-              <div
-                className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
-              >
-                <Heart size={19} />
-                {partnerOnline && (
-                  <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <h1 className="truncate text-lg font-semibold tracking-tight">
-                  {partnerDisplay}
-                </h1>
-                <p className={`text-xs ${muted}`}>
-                  {partnerOnline
-                    ? "online"
-                    : online
-                    ? syncing
-                      ? "syncing…"
-                      : "encrypted · ready"
-                    : "offline · retrying"}
-                </p>
-              </div>
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Space sections"
-              className="grid grid-cols-5 gap-1.5"
-            >
-              {(
-                [
-                  { id: "info", label: "Info" },
-                  { id: "search", label: "Search" },
-                  { id: "photos", label: `Photos${sharedPhotosCount > 0 ? ` (${sharedPhotosCount})` : ""}` },
-                  { id: "themes", label: "Themes" },
-                  { id: "privacy", label: "Privacy" },
-                ] as const
-              ).map((t) => {
-                const active = settingsTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSettingsTab(t.id)}
-                    className={`truncate rounded-xl px-2 py-2 text-center text-xs font-medium transition ${
-                      active
-                        ? chatTheme.accentBg
-                        : dark
-                        ? "border border-[#41413c] bg-[#2b2c29]/80 text-[#cbc6bb]"
-                        : "border border-[#e6dfd2] bg-white/75 text-[#5e584c]"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {settingsTab === "info" && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void refreshMessages(true);
-                      showTempNotice("Syncing messages…", 1800);
-                    }}
-                    className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left ${panel}`}
-                  >
-                    {online ? (
-                      <Wifi size={18} className={chatTheme.accentText} />
-                    ) : (
-                      <WifiOff size={18} className="text-amber-500" />
-                    )}
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">Sync now</span>
-                      <span className={`block truncate text-[11px] ${muted}`}>
-                        {syncing ? "Syncing…" : online ? "Connected" : "Offline"}
-                      </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void lockSpace()}
-                    className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left ${panel}`}
-                  >
-                    <LockKeyhole size={18} className={chatTheme.accentText} />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">Lock chat</span>
-                      <span className={`block truncate text-[11px] ${muted}`}>
-                        Back to journal
-                      </span>
-                    </span>
-                  </button>
-                </div>
-
-                {notice && (
-                  <p className={`text-center text-xs ${muted}`}>{notice}</p>
-                )}
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-1.5 text-sm font-semibold">
-                        <CalendarHeart size={15} className="text-rose-500" /> Us
-                        &amp; Milestones
-                      </p>
-                      {!editingDates && (
-                        <div className="mt-2 space-y-1.5 text-xs">
-                          {daysTogether ? (
-                            <p className="font-medium">
-                              Day {daysTogether} together ♥
-                            </p>
-                          ) : (
-                            <p className={muted}>
-                              Set your special start date or next countdown.
-                            </p>
-                          )}
-                          {romanticMeta.milestoneTitle && milestoneCountdown && (
-                            <p className={muted}>
-                              {romanticMeta.milestoneTitle}:{" "}
-                              <span className="font-medium text-current">
-                                {milestoneCountdown}
-                              </span>
-                            </p>
-                          )}
-                          {romanticMeta.pinnedNote && (
-                            <p
-                              className={`mt-1.5 rounded-xl px-3 py-2 italic ${
-                                dark ? "bg-[#20211f]" : "bg-[#f5f2ec]"
-                              }`}
-                            >
-                              &ldquo;{romanticMeta.pinnedNote}&rdquo;
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!editingDates) {
-                          setDateSinceDraft(romanticMeta.togetherSince || "");
-                          setMilestoneTitleDraft(
-                            romanticMeta.milestoneTitle || ""
-                          );
-                          setMilestoneDateDraft(romanticMeta.milestoneDate || "");
-                          setPinnedNoteDraft(romanticMeta.pinnedNote || "");
-                        }
-                        setEditingDates((v) => !v);
-                      }}
-                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                        dark
-                          ? "border border-[#4a4b44] bg-[#353631]"
-                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                      }`}
-                    >
-                      {editingDates ? "Cancel" : "Edit"}
-                    </button>
-                  </div>
-
-                  {editingDates && (
-                    <div className="mt-3 space-y-2.5">
-                      <div>
-                        <label className={`mb-1 block text-[11px] ${muted}`}>
-                          Together since
-                        </label>
-                        <input
-                          type="date"
-                          value={dateSinceDraft}
-                          onChange={(e) => setDateSinceDraft(e.target.value)}
-                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                        />
-                      </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <div>
-                          <label className={`mb-1 block text-[11px] ${muted}`}>
-                            Next special event
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={48}
-                            value={milestoneTitleDraft}
-                            onChange={(e) =>
-                              setMilestoneTitleDraft(e.target.value)
-                            }
-                            placeholder="e.g. Anniversary, Date night"
-                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                          />
-                        </div>
-                        <div>
-                          <label className={`mb-1 block text-[11px] ${muted}`}>
-                            Event date
-                          </label>
-                          <input
-                            type="date"
-                            value={milestoneDateDraft}
-                            onChange={(e) =>
-                              setMilestoneDateDraft(e.target.value)
-                            }
-                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className={`mb-1 block text-[11px] ${muted}`}>
-                          Pinned little note (shown quietly in chat)
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={140}
-                          value={pinnedNoteDraft}
-                          onChange={(e) => setPinnedNoteDraft(e.target.value)}
-                          placeholder="e.g. Counting down till Sunday ♥"
-                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void saveSharedDates()}
-                        className={`rounded-xl px-4 py-2 text-xs font-medium text-white ${chatTheme.accentBg}`}
-                      >
-                        Save &amp; share
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className={`text-xs ${muted}`}>Connected room</p>
-                      <p className="mt-1 font-mono text-sm">{fingerprint}</p>
-                      <p className={`mt-1.5 text-xs ${muted}`}>
-                        Your device:{" "}
-                        {profile.role === "A"
-                          ? "Device A (Creator)"
-                          : "Device B (Partner)"}
-                      </p>
-                    </div>
-                    <ShieldCheck size={22} className={muted} />
-                  </div>
-                  {roomStatus && (
-                    <div
-                      className={`mt-3 flex items-center justify-between rounded-xl p-3 text-xs ${
-                        dark ? "bg-[#20211f]" : "bg-[#f5f2ec]"
-                      }`}
-                    >
-                      <span>
-                        {roomStatus.sealed
-                          ? "Locked to 2 people only"
-                          : "Waiting for partner to join"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void toggleRoomSeal()}
-                        className="underline"
-                      >
-                        {roomStatus.sealed ? "Allow re-link" : "Seal now"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <p className="text-sm font-semibold">Invitation code</p>
-                  <p className={`mt-1 text-xs ${muted}`}>
-                    Keep this code private between the two of you.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowCode(!showCode)}
-                    className="mt-3 rounded-lg border px-3 py-2 text-xs"
-                  >
-                    {showCode ? "Hide code" : "Reveal invitation code"}
-                  </button>
-                  {showCode && (
-                    <div className="mt-3 break-all rounded-lg bg-black/5 p-3 font-mono text-xs">
-                      {secret.code}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void copyCode()}
-                    className="mt-2 flex items-center gap-2 text-xs underline"
-                  >
-                    <Copy size={13} /> Copy code
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void resetSpace()}
-                  className="flex w-full items-center gap-3 rounded-2xl border border-red-200 p-4 text-left text-red-600"
-                >
-                  <Trash2 size={18} />
-                  <span>
-                    <span className="block text-sm font-medium">
-                      Remove local space
-                    </span>
-                    <span className="text-xs text-red-400">
-                      Delete this device&apos;s local keys and history.
-                    </span>
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {settingsTab === "search" && (
-              <SpaceSearchView
-                messages={messages}
-                myRole={profile.role}
+                dark={dark}
+                theme={chatTheme}
+                panelClass={panel}
+                mutedClass={muted}
                 partnerDisplay={partnerDisplay}
-                dark={dark}
-                panelClass={panel}
-                mutedClass={muted}
-                onJumpToMessage={jumpToMessage}
+                partnerOnline={partnerOnline}
+                daysTogether={daysTogether}
+                unreadCount={unreadCount}
+                photoCount={sharedPhotosCount}
+                readyCapsulesCount={readyCapsulesCount}
               />
-            )}
 
-            {settingsTab === "photos" && (
-              <SpacePhotosView
-                messages={messages}
-                myRole={profile.role}
-                code={secret.code}
-                dark={dark}
-                panelClass={panel}
-                mutedClass={muted}
-                cachedUrls={mediaUrlCacheRef.current}
-                onCacheMediaUrl={cacheMediaUrl}
-                onPreviewImage={handlePreviewImage}
-              />
-            )}
-
-            {settingsTab === "themes" && (
-              <div className="space-y-3">
-                <div
-                  className={`relative space-y-2 overflow-hidden rounded-2xl border p-4 ${panel}`}
-                >
-                  {prefs.chatWallpaper !== "none" && (
-                    <ChatWallpaper dark={dark} />
-                  )}
-                  <div className="relative z-10 space-y-2">
-                    <p
-                      className={`text-[11px] uppercase tracking-wider ${muted}`}
-                    >
-                      Preview
-                    </p>
-                    <div className="flex justify-start">
-                      <span
-                        className={`rounded-2xl rounded-bl-sm px-3.5 py-2 text-xs ${
-                          dark
-                            ? chatTheme.partnerBubbleDark
-                            : chatTheme.partnerBubbleLight
-                        }`}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {activeSection === "chat" && (
+                  <section className="flex min-h-0 flex-1 gap-3.5 overflow-hidden">
+                    {/* Primary Conversation Column */}
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                      <div
+                        className={`mb-2.5 flex shrink-0 items-center justify-between gap-2 rounded-[22px] border px-3 py-2 shadow-sm backdrop-blur-xl transition ${panel}`}
                       >
-                        Thinking of you today
-                      </span>
-                    </div>
-                    <div className="flex justify-end">
-                      <span
-                        className={`rounded-2xl rounded-br-sm px-3.5 py-2 text-xs ${
-                          dark ? chatTheme.myBubbleDark : chatTheme.myBubbleLight
-                        }`}
-                      >
-                        Always right here ❤️
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold">Chat wallpaper</p>
-                      <p className={`mt-1 text-xs ${muted}`}>
-                        Subtle A &amp; S WhatsApp-style background inside chat.
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 gap-1.5">
-                      {(
-                        [
-                          { id: "as-doodle", label: "A & S" },
-                          { id: "none", label: "Plain" },
-                        ] as const
-                      ).map((w) => {
-                        const active =
-                          (prefs.chatWallpaper || "as-doodle") === w.id;
-                        return (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() => selectChatWallpaper(w.id)}
-                            aria-pressed={active}
-                            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                              active
-                                ? chatTheme.accentBg
-                                : dark
-                                ? "border border-[#4a4b44] bg-[#353631]"
-                                : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                            }`}
-                          >
-                            {w.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold">Chat theme</p>
-                      <p className={`mt-1 text-xs ${muted}`}>
-                        Changes only the private chat look. The journal cover stays plain.
-                      </p>
-                    </div>
-                    <span className={`text-xs font-medium ${chatTheme.accentText}`}>
-                      {chatTheme.name}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                    {CHAT_THEMES.map((t) => {
-                      const selected = chatTheme.id === t.id;
-                      return (
                         <button
-                          key={t.id}
                           type="button"
-                          onClick={() => selectChatTheme(t.id)}
-                          aria-pressed={selected}
-                          className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs shadow-sm transition active:scale-[0.98] ${
-                            selected
-                              ? dark
-                                ? "border-[#eee9df] bg-[#353631] font-semibold"
-                                : "border-[#292821] bg-[#f5f2ec] font-semibold"
-                              : dark
-                              ? "border-[#41413c] hover:bg-[#353631]/60"
-                              : "border-[#e9e2d7] hover:bg-[#f5f2ec]/70"
+                          onClick={() => setScreen("our-space")}
+                          aria-label="Open Our Space"
+                          className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-1.5 py-1 text-left transition-colors ${
+                            dark ? "hover:bg-white/5" : "hover:bg-black/[0.03]"
                           }`}
                         >
-                          <span
-                            className="h-5 w-5 shrink-0 rounded-full border border-black/15 shadow-inner"
-                            style={{ backgroundColor: t.swatch }}
-                          />
-                          <span className="truncate">{t.name}</span>
+                          <div
+                            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm ring-2 ${
+                              dark ? "ring-white/10" : "ring-white"
+                            } ${chatTheme.avatarBg} ${chatTheme.avatarText}`}
+                          >
+                            <Heart size={17} />
+                            {partnerOnline && (
+                              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate font-display text-[15px] font-medium tracking-tight">
+                                {partnerDisplay}
+                              </p>
+                              {unreadCount > 0 && (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums text-white ${chatTheme.accentBg}`}
+                                >
+                                  {unreadCount}
+                                </span>
+                              )}
+                            </div>
+                            <p className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${muted}`}>
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  partnerTyping
+                                    ? "animate-pulse bg-emerald-500"
+                                    : online
+                                    ? "bg-emerald-500"
+                                    : "bg-amber-500"
+                                }`}
+                              />
+                              <span className="truncate tabular-nums">
+                                {partnerTyping
+                                  ? "typing…"
+                                  : partnerOnline
+                                  ? `online${daysTogether ? ` · Day ${daysTogether}` : ""}`
+                                  : online
+                                  ? syncing
+                                    ? "syncing…"
+                                    : daysTogether
+                                    ? `Day ${daysTogether} together`
+                                    : "encrypted"
+                                  : "offline"}
+                              </span>
+                            </p>
+                          </div>
                         </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
 
-            {settingsTab === "privacy" && (
-              <div className="space-y-4">
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold">Notifications</p>
-                      <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
-                        Alerts never display message text or sender details.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={notifBusy}
-                      onClick={() => void toggleNotifications()}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50 ${
-                        prefs.notificationsEnabled
-                          ? chatTheme.accentBg
-                          : dark
-                          ? "border border-[#4a4b44] bg-[#353631]"
-                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                      }`}
-                    >
-                      {prefs.notificationsEnabled ? (
-                        <>
-                          <Bell size={13} /> Enabled
-                        </>
-                      ) : (
-                        <>
-                          <BellOff size={13} /> Enable
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <div
-                    className={`mt-3 space-y-1.5 rounded-xl p-3 text-[11px] leading-relaxed ${
-                      dark ? "bg-[#20211f]" : "bg-[#f5f2ec]"
-                    }`}
-                  >
-                    <p>
-                      <strong>Open-tab alerts:</strong>{" "}
-                      {notifPermission === "unsupported"
-                        ? "Not supported in this browser."
-                        : notifPermission === "denied"
-                        ? "Blocked in browser settings."
-                        : prefs.notificationsEnabled
-                        ? "Active while open."
-                        : "Off."}
-                    </p>
-                    <p>
-                      <strong>Background Web Push:</strong>{" "}
-                      {pushConfig.pushConfigured
-                        ? pushActive
-                          ? "Subscribed."
-                          : platformInfo.supportsPush
-                          ? "Server ready — enable above to subscribe."
-                          : "Unavailable in this browser."
-                        : "Requires VAPID keys on the server."}
-                    </p>
-                    {platformInfo.isIos && !platformInfo.isStandalone && (
-                      <p className="text-amber-600 dark:text-amber-400">
-                        On iOS, add to Home Screen first (Share → Add to Home
-                        Screen) on iOS 16.4+.
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="mt-4 border-t border-current/10 pt-3">
-                    <p className="text-xs font-semibold">
-                      Lock-screen notification cover
-                    </p>
-                    <p className={`mt-0.5 text-[11px] ${muted}`}>
-                      Choose neutral wording shown on your lock screen (even for
-                      background push). Preview:{" "}
-                      <span className="font-medium">
-                        {resolvePushCover(prefs).title} —{" "}
-                        {resolvePushCover(prefs).body}
-                      </span>
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {(
-                        [
-                          { id: "default", label: "Default" },
-                          { id: "journal", label: "Journal" },
-                          { id: "notes", label: "Study Notes" },
-                          { id: "backup", label: "Backup" },
-                          { id: "custom", label: "Custom" },
-                        ] as Array<{ id: PushDisguisePreset; label: string }>
-                      ).map((opt) => {
-                        const active =
-                          (prefs.pushDisguisePreset || "default") === opt.id;
-                        return (
+                        <div className="flex shrink-0 items-center gap-0.5">
                           <button
-                            key={opt.id}
                             type="button"
-                            onClick={() =>
-                              updatePushDisguise({ pushDisguisePreset: opt.id })
-                            }
-                            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition ${
-                              active
-                                ? `text-white ${chatTheme.accentBg}`
-                                : dark
-                                ? "border border-[#4a4b44] bg-[#353631]"
-                                : "border border-[#d8cfc0] bg-[#f5f2ec]"
+                            onClick={() => void sendThinkingOfYou("thinking")}
+                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-rose-500 transition active:scale-90 ${
+                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
                             }`}
+                            aria-label="Send thinking of you"
+                            title="Thinking of you"
                           >
-                            {opt.label}
+                            <Heart size={17} className="fill-rose-500/20" />
                           </button>
-                        );
-                      })}
-                    </div>
-                    {prefs.pushDisguisePreset === "custom" && (
-                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <input
-                          type="text"
-                          maxLength={48}
-                          value={prefs.pushCustomTitle || ""}
-                          onChange={(e) =>
-                            updatePushDisguise({
-                              pushCustomTitle: e.target.value,
-                            })
-                          }
-                          placeholder="Cover title (e.g. Reading List)"
-                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                        />
-                        <input
-                          type="text"
-                          maxLength={96}
-                          value={prefs.pushCustomBody || ""}
-                          onChange={(e) =>
-                            updatePushDisguise({
-                              pushCustomBody: e.target.value,
-                            })
-                          }
-                          placeholder="Cover text (e.g. Bookmark synced)"
-                          className={`w-full rounded-xl border px-3 py-2 text-xs outline-none ${field}`}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="flex items-center gap-1.5 text-sm font-semibold">
-                        <Timer size={14} /> Disappearing messages
-                      </p>
-                      <p className={`mt-1 text-xs ${muted}`}>
-                        New messages you send auto-delete locally on both devices
-                        after this time.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        { sec: 0, label: "Off" },
-                        { sec: 86400, label: "24h" },
-                        { sec: 604800, label: "7d" },
-                      ].map((opt) => {
-                        const active = (prefs.disappearAfterSec || 0) === opt.sec;
-                        return (
                           <button
-                            key={opt.label}
                             type="button"
-                            onClick={() => selectDisappearTimer(opt.sec)}
-                            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                              active
-                                ? `text-white ${chatTheme.accentBg}`
-                                : dark
-                                ? "border border-[#4a4b44] bg-[#353631]"
-                                : "border border-[#d8cfc0] bg-[#f5f2ec]"
+                            onClick={() => startCall("audio")}
+                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
+                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
                             }`}
+                            aria-label="Voice call"
+                            title="Voice call"
                           >
-                            {opt.label}
+                            <Phone size={17} />
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${panel}`}>
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold">
-                        Lock immediately when hidden
-                      </p>
-                      <p className={`mt-1 text-xs ${muted}`}>
-                        Returns to the journal cover whenever you leave or switch
-                        apps. Tap the book icon 3 times + PIN to re-open.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={toggleAutoLockOnHide}
-                      className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium ${
-                        prefs.autoLockOnHide
-                          ? chatTheme.accentBg
-                          : dark
-                          ? "border border-[#4a4b44] bg-[#353631]"
-                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                      }`}
-                    >
-                      {prefs.autoLockOnHide ? "On" : "Off"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className={`space-y-4 rounded-2xl border p-4 ${panel}`}>
-                  <div>
-                    <p className="text-sm font-semibold">
-                      PINs, Decoy Notes &amp; Fake AI Mode
-                    </p>
-                    <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
-                      Manage what opens for different PINs. Hard no-PIN gesture: tap
-                      the ✨ sparkle icon 3 times, then hold the top-left book icon
-                      for 1 second.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium">
-                      Hard gesture unlock (no PIN)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDisguise({
-                          gestureUnlockEnabled: !disguiseConfig.gestureUnlockEnabled,
-                        })
-                      }
-                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                        disguiseConfig.gestureUnlockEnabled
-                          ? chatTheme.accentBg
-                          : dark
-                          ? "border border-[#4a4b44] bg-[#353631]"
-                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                      }`}
-                    >
-                      {disguiseConfig.gestureUnlockEnabled ? "On" : "Off"}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium">
-                      Open decoy notes on any wrong PIN
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDisguise({
-                          anyWrongPinOpensDecoy: !disguiseConfig.anyWrongPinOpensDecoy,
-                        })
-                      }
-                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                        disguiseConfig.anyWrongPinOpensDecoy
-                          ? chatTheme.accentBg
-                          : dark
-                          ? "border border-[#4a4b44] bg-[#353631]"
-                          : "border border-[#d8cfc0] bg-[#f5f2ec]"
-                      }`}
-                    >
-                      {disguiseConfig.anyWrongPinOpensDecoy ? "On" : "Off"}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    <div>
-                      <label className={`mb-1 block text-[11px] ${muted}`}>
-                        Change Real PIN
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={newRealPin}
-                        onChange={(e) =>
-                          setNewRealPin(e.target.value.replace(/\D/g, "").slice(0, 4))
-                        }
-                        placeholder="4 digits"
-                        className={`w-full rounded-xl border px-3 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
-                      />
-                    </div>
-                    <div>
-                      <label className={`mb-1 block text-[11px] ${muted}`}>
-                        Decoy Notes PIN {disguiseConfig.decoyPinHash ? "(set)" : ""}
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={newDecoyPin}
-                        onChange={(e) =>
-                          setNewDecoyPin(e.target.value.replace(/\D/g, "").slice(0, 4))
-                        }
-                        placeholder="4 digits"
-                        className={`w-full rounded-xl border px-3 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
-                      />
-                    </div>
-                    <div>
-                      <label className={`mb-1 block text-[11px] ${muted}`}>
-                        Fake AI PIN {disguiseConfig.fakeAiPinHash ? "(set)" : ""}
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={newFakeAiPin}
-                        onChange={(e) =>
-                          setNewFakeAiPin(e.target.value.replace(/\D/g, "").slice(0, 4))
-                        }
-                        placeholder="4 digits"
-                        className={`w-full rounded-xl border px-3 py-2 text-center font-mono text-sm tracking-widest outline-none ${field}`}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void saveSecurityPins()}
-                      className={`rounded-xl px-3.5 py-2 text-xs font-medium ${chatTheme.accentBg}`}
-                    >
-                      Save PIN changes
-                    </button>
-                    {disguiseConfig.decoyPinHash && (
-                      <button
-                        type="button"
-                        onClick={() => updateDisguise({ decoyPinHash: "" })}
-                        className={`rounded-xl border px-3 py-2 text-xs ${muted}`}
-                      >
-                        Clear Decoy PIN
-                      </button>
-                    )}
-                    {disguiseConfig.fakeAiPinHash && (
-                      <button
-                        type="button"
-                        onClick={() => updateDisguise({ fakeAiPinHash: "" })}
-                        className={`rounded-xl border px-3 py-2 text-xs ${muted}`}
-                      >
-                        Clear AI PIN
-                      </button>
-                    )}
-                  </div>
-                  {pinSettingsStatus && (
-                    <p className={`text-xs ${muted}`}>{pinSettingsStatus}</p>
-                  )}
-
-                  <div
-                    className={`space-y-2 rounded-xl p-3 ${
-                      dark ? "bg-[#20211f]" : "bg-[#f5f2ec]"
-                    }`}
-                  >
-                    <p className="text-xs font-semibold">
-                      Decoy notes ({decoyNotesList.length})
-                    </p>
-                    <div className="space-y-1.5">
-                      {decoyNotesList.map((dn) => (
-                        <div
-                          key={dn.id}
-                          className="flex items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="truncate">{dn.title}</span>
                           <button
                             type="button"
-                            onClick={() => removeDecoyNoteFromSettings(dn.id)}
-                            className="shrink-0 text-red-500 underline"
+                            onClick={() => startCall("video")}
+                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
+                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                            }`}
+                            aria-label="Video call"
+                            title="Video call"
                           >
-                            Remove
+                            <Video size={18} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChatSearchOpen((v) => !v)}
+                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors ${
+                              chatSearchOpen
+                                ? `${chatTheme.accentText} ${dark ? "bg-white/10" : "bg-black/5"}`
+                                : dark
+                                ? "hover:bg-white/10"
+                                : "hover:bg-black/5"
+                            }`}
+                            aria-label="Search messages"
+                            title="Search messages"
+                          >
+                            <Search size={17} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void lockSpace()}
+                            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full transition-colors lg:hidden ${
+                              dark ? "hover:bg-white/10" : "hover:bg-black/5"
+                            }`}
+                            aria-label="Lock space"
+                            title="Lock space"
+                          >
+                            <LockKeyhole size={16} />
                           </button>
                         </div>
-                      ))}
-                    </div>
-                    <div className="space-y-1.5 pt-1">
-                      <input
-                        value={decoyTitleDraft}
-                        onChange={(e) => setDecoyTitleDraft(e.target.value)}
-                        placeholder="New decoy note title"
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${field}`}
-                      />
-                      <input
-                        value={decoyBodyDraft}
-                        onChange={(e) => setDecoyBodyDraft(e.target.value)}
-                        placeholder="Decoy note text"
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${field}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={addDecoyNoteFromSettings}
-                        className="rounded-lg border border-[#b9ad99] px-3 py-1.5 text-xs"
+                      </div>
+
+                      {chatSearchOpen && (
+                        <div className="mb-2 shrink-0 lg:hidden">
+                          <SpaceSearchView
+                            messages={messages}
+                            myRole={profile.role}
+                            partnerDisplay={partnerDisplay}
+                            dark={dark}
+                            panelClass={panel}
+                            mutedClass={muted}
+                            onJumpToMessage={(id) => {
+                              setChatSearchOpen(false);
+                              jumpToMessage(id);
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {(romanticMeta.pinnedMessageId ||
+                        romanticMeta.pinnedNote ||
+                        warmBanner) && (
+                        <div className="mb-2 flex shrink-0 flex-col gap-1.5">
+                          {warmBanner && (
+                            <div
+                              role="status"
+                              className={`ls-fade-up flex items-center justify-center gap-1.5 rounded-2xl border px-3.5 py-1.5 text-center text-xs font-medium shadow-sm backdrop-blur-md ${
+                                dark
+                                  ? "border-rose-400/25 bg-rose-950/60 text-rose-200"
+                                  : "border-rose-200 bg-rose-50/90 text-rose-700"
+                              }`}
+                            >
+                              <Heart size={12} className="fill-rose-500 text-rose-500" />
+                              <span>{warmBanner}</span>
+                            </div>
+                          )}
+                          {romanticMeta.pinnedMessageId &&
+                          romanticMeta.pinnedMessagePreview ? (
+                            <div
+                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-1.5 text-[11px] backdrop-blur-md ${panel}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (romanticMeta.pinnedMessageId) {
+                                    jumpToMessage(romanticMeta.pinnedMessageId);
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              >
+                                <Pin size={11} className={`shrink-0 ${chatTheme.accentText}`} />
+                                <span className="truncate font-medium">
+                                  {romanticMeta.pinnedMessagePreview}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateRomanticMeta(
+                                    (prev) => ({
+                                      ...prev,
+                                      pinnedMessageId: undefined,
+                                      pinnedMessagePreview: undefined,
+                                      updatedAt: Date.now(),
+                                    }),
+                                    "Unpinned"
+                                  )
+                                }
+                                aria-label="Unpin message"
+                                className={`shrink-0 opacity-60 hover:opacity-100 ${muted}`}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ) : romanticMeta.pinnedNote ? (
+                            <button
+                              type="button"
+                              onClick={() => setScreen("our-space")}
+                              className={`flex items-center justify-center gap-1.5 truncate rounded-2xl border px-3.5 py-1.5 text-[11px] italic backdrop-blur-md transition-colors ${panel}`}
+                            >
+                              <Sparkles size={11} className="shrink-0 opacity-65" />
+                              <span className="truncate">{romanticMeta.pinnedNote}</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
+
+                      {/* Scrollable Messages Surface */}
+                      <div
+                        className={`relative min-h-0 flex-1 overflow-hidden rounded-[24px] border px-2.5 pt-2 sm:px-4 sm:pt-3 ${
+                          dark
+                            ? "border-[#343530] bg-black/15"
+                            : "border-[#e4dbce]/80 bg-white/35"
+                        }`}
                       >
-                        Add decoy note
-                      </button>
+                        {prefs.chatWallpaper !== "none" && <ChatWallpaper dark={dark} />}
+                        {floatingHearts.length > 0 && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+                          >
+                            {floatingHearts.map((h) => (
+                              <span
+                                key={h.id}
+                                style={{ left: `${h.left}%` }}
+                                className="ls-float-heart absolute bottom-6 text-rose-500"
+                              >
+                                <Heart size={18} className="fill-rose-500" />
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div
+                          ref={chatScrollRef}
+                          onScroll={handleChatScroll}
+                          className="ls-scroll relative z-10 h-full overflow-y-auto overscroll-contain pb-4 pr-0.5"
+                          aria-live="polite"
+                        >
+                          {messages.length === 0 && (
+                            <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-4 text-center">
+                              <div
+                                className={`mb-4 flex h-16 w-16 items-center justify-center rounded-[22px] border shadow-sm ${
+                                  dark
+                                    ? "border-[#3a3b35] bg-[#242521] text-[#d5cab6]"
+                                    : "border-[#e3dbce] bg-[#fffdf9] text-[#5a5345]"
+                                }`}
+                              >
+                                <MessageCircle size={24} />
+                              </div>
+                              <h2 className="font-display text-xl font-medium tracking-tight">
+                                Just the two of you.
+                              </h2>
+                              <p className={`mt-1.5 max-w-[280px] text-xs leading-relaxed ${muted}`}>
+                                Every message, photo, and voice note is encrypted end to
+                                end before leaving your device.
+                              </p>
+                              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                                {[
+                                  "How's your day going?",
+                                  "Thinking of you ❤️",
+                                  "Tell me something good",
+                                ].map((starter) => (
+                                  <button
+                                    key={starter}
+                                    type="button"
+                                    onClick={() => void sendTextMessage(starter)}
+                                    className={`rounded-2xl border px-3.5 py-2 text-xs font-medium shadow-sm transition hover:-translate-y-0.5 active:scale-95 ${panel}`}
+                                  >
+                                    {starter}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {hasOlderMessages && (
+                            <div className="flex justify-center py-2">
+                              <button
+                                type="button"
+                                onClick={loadOlderMessages}
+                                className={`rounded-xl border px-3.5 py-1.5 text-[11px] font-medium tabular-nums backdrop-blur-md transition ${panel}`}
+                              >
+                                Load older ({messages.length - visibleMessages.length} more)
+                              </button>
+                            </div>
+                          )}
+
+                          {visibleMessages.map((message, idx) => {
+                            const prev = idx > 0 ? visibleMessages[idx - 1] : null;
+                            const next =
+                              idx < visibleMessages.length - 1
+                                ? visibleMessages[idx + 1]
+                                : null;
+                            const showDate =
+                              !prev ||
+                              new Date(prev.createdAt).toDateString() !==
+                                new Date(message.createdAt).toDateString();
+                            const groupedPrev =
+                              Boolean(prev) &&
+                              !showDate &&
+                              prev?.msgType !== "call" &&
+                              message.msgType !== "call" &&
+                              prev?.sender === message.sender &&
+                              message.createdAt - (prev?.createdAt || 0) < 5 * 60_000;
+                            const nextShowDate =
+                              !next ||
+                              new Date(next.createdAt).toDateString() !==
+                                new Date(message.createdAt).toDateString();
+                            const groupedNext =
+                              Boolean(next) &&
+                              !nextShowDate &&
+                              next?.msgType !== "call" &&
+                              message.msgType !== "call" &&
+                              next?.sender === message.sender &&
+                              (next?.createdAt || 0) - message.createdAt < 5 * 60_000;
+
+                            return (
+                              <MessageBubble
+                                key={message.id}
+                                message={message}
+                                showDate={showDate}
+                                groupedPrev={groupedPrev}
+                                groupedNext={groupedNext}
+                                myRole={profile.role}
+                                partnerDisplay={partnerDisplay}
+                                code={secret.code}
+                                dark={dark}
+                                theme={chatTheme}
+                                mutedClass={muted}
+                                menuOpen={openMenuMessageId === message.id}
+                                highlighted={highlightedMessageId === message.id}
+                                isPinned={romanticMeta.pinnedMessageId === message.id}
+                                cachedMediaUrl={
+                                  message.media
+                                    ? mediaUrlCacheRef.current.get(message.media.mediaId)
+                                    : undefined
+                                }
+                                onCacheMediaUrl={cacheMediaUrl}
+                                onPreviewImage={handlePreviewImage}
+                                onOpenViewOnce={openViewOncePhoto}
+                                onSaveImage={handleSaveBubbleImage}
+                                onReply={handleStartReply}
+                                onJumpToMessage={jumpToMessage}
+                                onEdit={handleStartEdit}
+                                onRetry={retryMessage}
+                                onReact={toggleReaction}
+                                onPin={togglePinMessage}
+                                onToggleStar={toggleStarMessage}
+                                onUnsend={unsendMessage}
+                                onToggleMenu={setOpenMenuMessageId}
+                              />
+                            );
+                          })}
+
+                          {partnerTyping && (
+                            <div
+                              className="mt-2 flex items-end justify-start"
+                              aria-label={`${partnerDisplay} is typing`}
+                            >
+                              <div
+                                className={`inline-flex items-center gap-1 rounded-[20px] rounded-bl-md px-4 py-3.5 shadow-sm ${
+                                  dark
+                                    ? chatTheme.partnerBubbleDark
+                                    : chatTheme.partnerBubbleLight
+                                }`}
+                              >
+                                <span
+                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                                  style={{ animationDelay: "0ms" }}
+                                />
+                                <span
+                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                                  style={{ animationDelay: "160ms" }}
+                                />
+                                <span
+                                  className="ls-typing-dot h-2 w-2 rounded-full bg-current"
+                                  style={{ animationDelay: "320ms" }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {(unreadCount > 0 || showScrollBottom) && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+                            <button
+                              type="button"
+                              onClick={() => scrollToBottom(true)}
+                              aria-label={
+                                unreadCount > 0
+                                  ? "Jump to new messages"
+                                  : "Scroll to latest"
+                              }
+                              className={`pointer-events-auto flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-xl transition active:scale-95 ${
+                                unreadCount > 0
+                                  ? `text-white ${chatTheme.accentBg}`
+                                  : dark
+                                  ? "border border-[#3f403a] bg-[#222320]/90 text-[#eee9df]"
+                                  : "border border-[#dfd7c9] bg-white/95 text-[#24211b]"
+                              }`}
+                            >
+                              <ArrowDown size={13} />
+                              <span className="tabular-nums">
+                                {unreadCount > 0
+                                  ? `${unreadCount} new`
+                                  : "Latest"}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {notice && (
+                        <p className={`mt-1 shrink-0 text-center text-xs ${muted}`}>
+                          {notice}
+                        </p>
+                      )}
+
+                      <ChatComposer
+                        dark={dark}
+                        panelClass={panel}
+                        mutedClass={muted}
+                        accentClass={chatTheme.accentBg}
+                        myRole={profile.role}
+                        partnerDisplay={partnerDisplay}
+                        draftStorageRoom={profile.roomFingerprint}
+                        replyingTo={replyingTo}
+                        editingMessage={editingMessage}
+                        uploadingMedia={uploadingMedia}
+                        onCancelReply={() => setReplyingTo(null)}
+                        onCancelEdit={() => setEditingMessage(null)}
+                        onTyping={sendTypingSignal}
+                        onSendText={(txt) => void sendTextMessage(txt)}
+                        onSubmitEdit={(msg, txt) => void editMessage(msg, txt)}
+                        onPickImage={(file, caption, viewOnce) =>
+                          void handleImagePicked(file, caption, viewOnce)
+                        }
+                        onSendAudio={(bytes, mime, dur) =>
+                          void handleAudioRecorded(bytes, mime, dur)
+                        }
+                        onMediaPickerOpen={handleMediaPickerOpen}
+                        onMediaPickerClose={handleMediaPickerClose}
+                        onMicError={(msg) => showTempNotice(msg, 3200)}
+                      />
                     </div>
+
+                    {/* Optional Desktop Search & Starred Drawer */}
+                    {chatSearchOpen && (
+                      <aside
+                        aria-label="Search messages"
+                        className={`hidden min-h-0 w-[320px] shrink-0 flex-col overflow-hidden rounded-[28px] border shadow-sm backdrop-blur-xl lg:flex ${panel}`}
+                      >
+                        <div
+                          className={`flex shrink-0 items-center justify-between border-b px-4 py-3 ${
+                            dark ? "border-[#343530]" : "border-[#e6ded2]"
+                          }`}
+                        >
+                          <p className="font-display text-base font-medium">Search</p>
+                          <button
+                            type="button"
+                            onClick={() => setChatSearchOpen(false)}
+                            aria-label="Close search"
+                            className={`rounded-full p-1.5 ${muted} hover:bg-black/5`}
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+                        <div className="ls-scroll min-h-0 flex-1 overflow-y-auto p-3.5">
+                          <SpaceSearchView
+                            messages={messages}
+                            myRole={profile.role}
+                            partnerDisplay={partnerDisplay}
+                            dark={dark}
+                            panelClass={panel}
+                            mutedClass={muted}
+                            onJumpToMessage={jumpToMessage}
+                          />
+                        </div>
+                      </aside>
+                    )}
+                  </section>
+                )}
+
+                {activeSection === "memories" && (
+                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+                    <MemoriesView
+                      meta={romanticMeta}
+                      messages={messages}
+                      myRole={profile.role}
+                      partnerDisplay={partnerDisplay}
+                      code={secret.code}
+                      dark={dark}
+                      theme={chatTheme}
+                      panelClass={panel}
+                      mutedClass={muted}
+                      fieldClass={field}
+                      cachedUrls={mediaUrlCacheRef.current}
+                      onCacheMediaUrl={cacheMediaUrl}
+                      onPreviewImage={handlePreviewImage}
+                      onJumpToMessage={jumpToMessage}
+                      onUpdateMeta={updateRomanticMeta}
+                    />
                   </div>
-                </div>
+                )}
+
+                {activeSection === "gallery" && (
+                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+                    <GalleryView
+                      messages={messages}
+                      myRole={profile.role}
+                      partnerDisplay={partnerDisplay}
+                      code={secret.code}
+                      dark={dark}
+                      panelClass={panel}
+                      mutedClass={muted}
+                      cachedUrls={mediaUrlCacheRef.current}
+                      onCacheMediaUrl={cacheMediaUrl}
+                      onPreviewImage={handlePreviewImage}
+                    />
+                  </div>
+                )}
+
+                {activeSection === "our-space" && (
+                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+                    <OurSpaceView
+                      meta={romanticMeta}
+                      myRole={profile.role}
+                      partnerDisplay={partnerDisplay}
+                      daysTogether={daysTogether}
+                      milestoneCountdown={milestoneCountdown}
+                      dark={dark}
+                      theme={chatTheme}
+                      panelClass={panel}
+                      mutedClass={muted}
+                      fieldClass={field}
+                      onUpdateMeta={updateRomanticMeta}
+                      onSendGesture={(g) => void sendThinkingOfYou(g)}
+                    />
+                  </div>
+                )}
+
+                {activeSection === "settings" && (
+                  <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+                    <section className="ls-fade-up mx-auto max-w-[740px] space-y-4 pb-8">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h1 className="font-display text-2xl font-medium tracking-tight sm:text-3xl">
+                            Settings
+                          </h1>
+                          <p className={`mt-1 text-xs ${muted}`}>
+                            Personalize appearance, sounds, privacy, and device keys.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !dark;
+                            setDark(next);
+                            saveThemeDark(next);
+                          }}
+                          className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border transition-colors lg:hidden ${panel}`}
+                          aria-label="Toggle theme"
+                        >
+                          {dark ? <Sun size={17} /> : <Moon size={17} />}
+                        </button>
+                      </div>
+
+                      {renderSpaceTabs()}
+                      {renderSpaceInspectorBody()}
+                    </section>
+                  </div>
+                )}
               </div>
-            )}
-          </section>
+            </div>
+
+            <MobileBottomNav
+              active={activeSection}
+              onSelect={(s) => setScreen(s)}
+              dark={dark}
+              theme={chatTheme}
+              mutedClass={muted}
+              unreadCount={unreadCount}
+              readyCapsulesCount={readyCapsulesCount}
+            />
+          </div>
         )}
       </div>
     </main>
