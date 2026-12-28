@@ -27,6 +27,7 @@ import {
   Palette,
   Phone,
   Pin,
+  RefreshCw,
   Search,
   Settings2,
   Shield,
@@ -304,6 +305,7 @@ export default function Home() {
   const [uploadProgressMap, setUploadProgressMap] = useState<Record<string, number>>({});
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
   const [unreadCount, setUnreadCount] = useState(0);
@@ -569,16 +571,48 @@ export default function Home() {
       .catch(() => undefined);
 
     if ("serviceWorker" in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      const onControllerChange = () => {
+        if (hadController) setUpdateReady(true);
+      };
+      navigator.serviceWorker.addEventListener(
+        "controllerchange",
+        onControllerChange
+      );
+
       navigator.serviceWorker
         .register("/sw.js")
         .then(async (reg) => {
           swRegistrationRef.current = reg;
+          if (reg.waiting && hadController) {
+            setUpdateReady(true);
+          }
+          reg.addEventListener("updatefound", () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (
+                installing.state === "installed" &&
+                navigator.serviceWorker.controller
+              ) {
+                setUpdateReady(true);
+              }
+            });
+          });
+          void reg.update().catch(() => undefined);
           if ("pushManager" in reg) {
             const sub = await reg.pushManager.getSubscription().catch(() => null);
             setPushActive(Boolean(sub));
           }
         })
         .catch(() => undefined);
+
+      return () => {
+        navigator.serviceWorker.removeEventListener(
+          "controllerchange",
+          onControllerChange
+        );
+      };
     }
   }, []);
 
@@ -1920,6 +1954,7 @@ export default function Home() {
         if (secretRef.current && screenRef.current === "chat") {
           void refreshMessages();
         }
+        void swRegistrationRef.current?.update().catch(() => undefined);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -4107,19 +4142,33 @@ export default function Home() {
               <input
                 ref={avatarFileInputRef}
                 type="file"
-                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif"
+                accept="image/*"
                 className="sr-only"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const input = e.target;
-                  const f = input.files?.[0] || null;
-                  window.setTimeout(() => {
-                    try {
-                      input.value = "";
-                    } catch {
-                      // Ignore
+                  const raw = input.files?.[0] || null;
+                  if (!raw) {
+                    input.value = "";
+                    handleMediaPickerClose();
+                    return;
+                  }
+                  let fileToUse: File = raw;
+                  try {
+                    const buf = await raw.arrayBuffer();
+                    if (buf.byteLength > 0) {
+                      fileToUse = new File([buf], raw.name || "avatar.jpg", {
+                        type: raw.type || "image/jpeg",
+                        lastModified: raw.lastModified || Date.now(),
+                      });
                     }
-                  }, 0);
-                  void handleAvatarPick(f);
+                  } catch {
+                    showTempNotice("Your phone blocked reading that photo.", 2800);
+                    input.value = "";
+                    handleMediaPickerClose();
+                    return;
+                  }
+                  input.value = "";
+                  void handleAvatarPick(fileToUse);
                 }}
               />
               <div className="mt-3 flex items-center gap-3.5">
@@ -4451,19 +4500,33 @@ export default function Home() {
               <input
                 ref={wallpaperFileInputRef}
                 type="file"
-                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif"
+                accept="image/*"
                 className="sr-only"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const input = e.target;
-                  const file = input.files?.[0] || null;
-                  window.setTimeout(() => {
-                    try {
-                      input.value = "";
-                    } catch {
-                      // Ignore
+                  const raw = input.files?.[0] || null;
+                  if (!raw) {
+                    input.value = "";
+                    handleMediaPickerClose();
+                    return;
+                  }
+                  let fileToUse: File = raw;
+                  try {
+                    const buf = await raw.arrayBuffer();
+                    if (buf.byteLength > 0) {
+                      fileToUse = new File([buf], raw.name || "wallpaper.jpg", {
+                        type: raw.type || "image/jpeg",
+                        lastModified: raw.lastModified || Date.now(),
+                      });
                     }
-                  }, 0);
-                  void handleCustomWallpaperPick(file);
+                  } catch {
+                    showTempNotice("Your phone blocked reading that photo.", 2800);
+                    input.value = "";
+                    handleMediaPickerClose();
+                    return;
+                  }
+                  input.value = "";
+                  void handleCustomWallpaperPick(fileToUse);
                 }}
               />
               <div
@@ -5217,6 +5280,59 @@ export default function Home() {
                 Remove space
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {updateReady && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-[60] flex justify-center px-3"
+        >
+          <div
+            className={`ls-fade-up pointer-events-auto flex items-center gap-2 rounded-full border py-1.5 pl-3.5 pr-1.5 text-xs font-medium shadow-xl backdrop-blur-xl ${
+              dark
+                ? "border-white/15 bg-[#222320]/95 text-[#f5efe6]"
+                : "border-[#dfd7c9] bg-[#fffdf9]/95 text-[#24211b]"
+            }`}
+          >
+            <RefreshCw size={13} className="shrink-0 opacity-75" />
+            <span>New update ready</span>
+            <button
+              type="button"
+              onClick={() => {
+                const reg = swRegistrationRef.current;
+                if (reg?.waiting) {
+                  reg.waiting.postMessage({ type: "SKIP_WAITING" });
+                }
+                if (typeof caches !== "undefined") {
+                  void caches
+                    .keys()
+                    .then((keys) =>
+                      Promise.all(
+                        keys
+                          .filter((k) => k.startsWith("little-space-shell-"))
+                          .map((k) => caches.delete(k))
+                      )
+                    )
+                    .finally(() => window.location.reload());
+                } else {
+                  window.location.reload();
+                }
+              }}
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold text-white transition active:scale-95 ${chatTheme.accentBg}`}
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateReady(false)}
+              aria-label="Dismiss update notice"
+              className={`flex h-6 w-6 items-center justify-center rounded-full opacity-60 transition hover:opacity-100 ${muted}`}
+            >
+              <X size={13} />
+            </button>
           </div>
         </div>
       )}
