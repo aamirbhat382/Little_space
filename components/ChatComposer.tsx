@@ -92,17 +92,26 @@ interface ChatComposerProps {
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === "undefined") return "";
+  // Prefer MP4/AAC first so voice notes play natively on BOTH iOS Safari and Android Chrome
   const candidates = [
+    "audio/mp4;codecs=mp4a.40.2",
+    "audio/mp4",
     "audio/webm;codecs=opus",
     "audio/webm",
-    "audio/mp4",
     "audio/ogg;codecs=opus",
   ];
   for (const mime of candidates) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // Ignore browser quirks
+    }
   }
   return "";
 }
+
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|heic|heif|bmp|avif)$/i;
 
 function formatDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -165,6 +174,8 @@ export function ChatComposer({
 
   const fileInputId = useId();
   const attachFileInputId = useId();
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const reviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -348,13 +359,23 @@ export function ChatComposer({
   }
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const fileList = event.target.files ? Array.from(event.target.files) : [];
-    event.target.value = "";
+    const input = event.target;
+    const fileList = input.files ? Array.from(input.files) : [];
+    // Defer resetting input.value so iOS Safari / Android Chrome keep the FileList readable
+    window.setTimeout(() => {
+      try {
+        input.value = "";
+      } catch {
+        // Ignore
+      }
+    }, 0);
     onMediaPickerClose();
     if (fileList.length === 0) return;
 
     setEmojiOpen(false);
-    const videoFile = fileList.find((f) => f.type.startsWith("video/"));
+    const videoFile = fileList.find(
+      (f) => f.type.startsWith("video/") || (!f.type && VIDEO_EXT_RE.test(f.name || ""))
+    );
 
     if (videoFile) {
       // Single video preview mode
@@ -383,8 +404,16 @@ export function ChatComposer({
     }
 
     // One or multiple photos (append up to 8 if modal already open with images)
-    const imageFiles = fileList.filter((f) => f.type.startsWith("image/") || !f.type);
-    if (imageFiles.length === 0) return;
+    const imageFiles = fileList.filter(
+      (f) =>
+        f.type.startsWith("image/") ||
+        !f.type ||
+        IMAGE_EXT_RE.test(f.name || "")
+    );
+    if (imageFiles.length === 0) {
+      onMicError("Couldn't recognize that photo — try another or use the paperclip icon.");
+      return;
+    }
 
     const adding = imageFiles.slice(0, 8).map((file) => ({
       id: crypto.randomUUID(),
@@ -501,8 +530,15 @@ export function ChatComposer({
   }
 
   function handleGenericFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0] || null;
-    event.target.value = "";
+    const input = event.target;
+    const file = input.files?.[0] || null;
+    window.setTimeout(() => {
+      try {
+        input.value = "";
+      } catch {
+        // Ignore
+      }
+    }, 0);
     onMediaPickerClose();
     if (!file) return;
     setEmojiOpen(false);
@@ -592,9 +628,16 @@ export function ChatComposer({
       streamRef.current = stream;
 
       const mimeType = pickSupportedAudioMime();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 48000 })
-        : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 })
+          : new MediaRecorder(stream);
+      } catch {
+        recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType })
+          : new MediaRecorder(stream);
+      }
 
       chunksRef.current = [];
       recAccumMsRef.current = 0;
@@ -642,7 +685,8 @@ export function ChatComposer({
       };
 
       recorderRef.current = recorder;
-      recorder.start(250);
+      // Larger timeslice (1000ms) yields cleaner headers on mobile Safari & Chrome
+      recorder.start(1000);
       setRecState("recording");
       setRecSec(0);
       startAnalyser(stream);
@@ -721,12 +765,23 @@ export function ChatComposer({
   function toggleReviewPlayback() {
     const a = reviewAudioRef.current;
     if (!a || !reviewAudio) return;
-    if (a.src !== reviewAudio.url) a.src = reviewAudio.url;
+    if (a.src !== reviewAudio.url) {
+      a.src = reviewAudio.url;
+      a.load();
+    }
     if (reviewPlaying) {
       a.pause();
       setReviewPlaying(false);
     } else {
-      void a.play().then(() => setReviewPlaying(true)).catch(() => undefined);
+      a.muted = false;
+      a.volume = 1;
+      void a
+        .play()
+        .then(() => setReviewPlaying(true))
+        .catch(() => {
+          setReviewPlaying(false);
+          onMicError("Could not preview audio on this browser.");
+        });
     }
   }
 
@@ -1123,6 +1178,8 @@ export function ChatComposer({
         >
           <audio
             ref={reviewAudioRef}
+            preload="metadata"
+            playsInline
             onEnded={() => setReviewPlaying(false)}
             onPause={() => setReviewPlaying(false)}
           />
@@ -1269,24 +1326,28 @@ export function ChatComposer({
           >
             <Smile size={19} />
           </button>
-          <label
-            htmlFor={fileInputId}
+          <input
+            ref={mediaInputRef}
+            id={fileInputId}
+            type="file"
+            accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif,.mp4,.mov,.webm"
+            multiple
+            onChange={(e) => void handleFileChange(e)}
+            className="sr-only"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setEmojiOpen(false);
+              onMediaPickerOpen();
+              mediaInputRef.current?.click();
+            }}
             aria-label="Send photos or video"
-            title="Send photos or video (1 min+)"
-            className={`relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
+            title="Send photos or video"
+            className={`flex h-10 w-10 shrink-0 touch-manipulation items-center justify-center rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
           >
             <ImageIcon size={18} />
-            <input
-              id={fileInputId}
-              type="file"
-              accept="image/*,video/*"
-              multiple
-              onPointerDown={onMediaPickerOpen}
-              onClick={onMediaPickerOpen}
-              onChange={(e) => void handleFileChange(e)}
-              className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
-            />
-          </label>
+          </button>
           <textarea
             ref={textareaRef}
             value={draft}
@@ -1318,23 +1379,28 @@ export function ChatComposer({
           />
           <div className="flex shrink-0 items-center gap-1">
             {!editingMessage && (
-              <label
-                htmlFor={attachFileInputId}
-                aria-label="Share a file"
-                title="Share a file (PDF, ZIP, DOC, up to 34 MB)"
-                className={`relative flex h-10 w-9 cursor-pointer items-center justify-center overflow-hidden rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
-              >
-                <Paperclip size={18} />
+              <>
                 <input
+                  ref={attachFileInputRef}
                   id={attachFileInputId}
                   type="file"
-                  accept="*/*"
-                  onPointerDown={onMediaPickerOpen}
-                  onClick={onMediaPickerOpen}
                   onChange={handleGenericFileChange}
-                  className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+                  className="sr-only"
                 />
-              </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmojiOpen(false);
+                    onMediaPickerOpen();
+                    attachFileInputRef.current?.click();
+                  }}
+                  aria-label="Share a file"
+                  title="Share a file (PDF, ZIP, DOC, up to 34 MB)"
+                  className={`flex h-10 w-9 touch-manipulation items-center justify-center rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
+                >
+                  <Paperclip size={18} />
+                </button>
+              </>
             )}
             {editingMessage ? (
               <button

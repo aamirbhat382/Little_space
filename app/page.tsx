@@ -400,6 +400,7 @@ export default function Home() {
   const lastTypingSentRef = useRef(0);
   const activeCallRef = useRef<ActiveCallState | null>(null);
   const pickingMediaRef = useRef(false);
+  const pickingMediaSinceRef = useRef(0);
   const lastCallSignalAtRef = useRef(Date.now() - 10000);
   const seenCallOffersRef = useRef<Set<string>>(new Set());
   const wrongPinCountRef = useRef(0);
@@ -1898,20 +1899,24 @@ export default function Home() {
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
         flushNow();
+        const pickerActive =
+          pickingMediaRef.current &&
+          Date.now() - pickingMediaSinceRef.current < 180_000;
         if (
           prefsRef.current.autoLockOnHide &&
           (secretRef.current ||
             screenRef.current === "decoy-notes" ||
             screenRef.current === "fake-ai") &&
           !activeCallRef.current &&
-          !pickingMediaRef.current
+          !pickerActive
         ) {
           void lockSpace();
         }
       } else if (document.visibilityState === "visible") {
         window.setTimeout(() => {
           pickingMediaRef.current = false;
-        }, 500);
+          pickingMediaSinceRef.current = 0;
+        }, 2500);
         if (secretRef.current && screenRef.current === "chat") {
           void refreshMessages();
         }
@@ -3380,10 +3385,12 @@ export default function Home() {
 
   const handleMediaPickerOpen = useCallback(() => {
     pickingMediaRef.current = true;
+    pickingMediaSinceRef.current = Date.now();
   }, []);
 
   const handleMediaPickerClose = useCallback(() => {
     pickingMediaRef.current = false;
+    pickingMediaSinceRef.current = 0;
   }, []);
 
   const jumpToMessage = useCallback((messageId: string) => {
@@ -3506,7 +3513,7 @@ export default function Home() {
   function selectChatWallpaper(wallpaper: ChatWallpaperPreset) {
     if (!profile) return;
     if (wallpaper === "custom" && !customWallpaperUrl) {
-      pickingMediaRef.current = true;
+      handleMediaPickerOpen();
       wallpaperFileInputRef.current?.click();
       return;
     }
@@ -3516,7 +3523,7 @@ export default function Home() {
   }
 
   async function handleCustomWallpaperPick(file: File | null) {
-    pickingMediaRef.current = false;
+    handleMediaPickerClose();
     if (!file || !profile) return;
     try {
       const compressed = await compressImageForEncryption(file, 1080, 0.78);
@@ -3554,7 +3561,7 @@ export default function Home() {
   }
 
   async function handleAvatarPick(file: File | null) {
-    pickingMediaRef.current = false;
+    handleMediaPickerClose();
     if (!file || !profile) return;
     try {
       const dataUrl = await compressAvatarDataUrl(file);
@@ -4100,11 +4107,18 @@ export default function Home() {
               <input
                 ref={avatarFileInputRef}
                 type="file"
-                accept="image/*"
-                className="hidden"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif"
+                className="sr-only"
                 onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  e.target.value = "";
+                  const input = e.target;
+                  const f = input.files?.[0] || null;
+                  window.setTimeout(() => {
+                    try {
+                      input.value = "";
+                    } catch {
+                      // Ignore
+                    }
+                  }, 0);
                   void handleAvatarPick(f);
                 }}
               />
@@ -4112,7 +4126,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => {
-                    pickingMediaRef.current = true;
+                    handleMediaPickerOpen();
                     avatarFileInputRef.current?.click();
                   }}
                   aria-label="Choose profile photo"
@@ -4136,7 +4150,7 @@ export default function Home() {
                     <button
                       type="button"
                       onClick={() => {
-                        pickingMediaRef.current = true;
+                        handleMediaPickerOpen();
                         avatarFileInputRef.current?.click();
                       }}
                       className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
@@ -4437,11 +4451,18 @@ export default function Home() {
               <input
                 ref={wallpaperFileInputRef}
                 type="file"
-                accept="image/*"
-                className="hidden"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif"
+                className="sr-only"
                 onChange={(e) => {
-                  const file = e.target.files?.[0] || null;
-                  e.target.value = "";
+                  const input = e.target;
+                  const file = input.files?.[0] || null;
+                  window.setTimeout(() => {
+                    try {
+                      input.value = "";
+                    } catch {
+                      // Ignore
+                    }
+                  }, 0);
                   void handleCustomWallpaperPick(file);
                 }}
               />
@@ -4484,7 +4505,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => {
-                    pickingMediaRef.current = true;
+                    handleMediaPickerOpen();
                     wallpaperFileInputRef.current?.click();
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] ${
@@ -4788,12 +4809,8 @@ export default function Home() {
                 setNotifPermission("granted");
               }}
               onStatusNotice={(msg) => showTempNotice(msg, 2600)}
-              onPickerStart={() => {
-                pickingMediaRef.current = true;
-              }}
-              onPickerEnd={() => {
-                pickingMediaRef.current = false;
-              }}
+              onPickerStart={handleMediaPickerOpen}
+              onPickerEnd={handleMediaPickerClose}
             />
 
             <div className={`rounded-3xl border p-4 ${panel}`}>

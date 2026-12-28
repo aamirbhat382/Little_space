@@ -1326,6 +1326,13 @@ export async function downloadEncryptedMediaUrl(
     onProgress?.(Math.round(((i + 1) / chunkIds.length) * 100));
   }
 
+  const totalBytes = plainParts.reduce(
+    (sum, part) => sum + (part instanceof ArrayBuffer ? part.byteLength : 0),
+    0
+  );
+  if (totalBytes === 0) {
+    throw new Error("Media file is empty");
+  }
   const blob = new Blob(plainParts, {
     type: attachment.mime || "application/octet-stream",
   });

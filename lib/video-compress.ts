@@ -215,39 +215,110 @@ export async function compressVideoClientSide(
   }
 }
 
-export async function compressAvatarDataUrl(file: File): Promise<string> {
-  const objectUrl = URL.createObjectURL(file);
+function isSquareCanvasAllBlack(
+  ctx: CanvasRenderingContext2D,
+  size: number
+): boolean {
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Could not read image"));
-      el.src = objectUrl;
-    });
-    const natW = img.naturalWidth || 1;
-    const natH = img.naturalHeight || 1;
-    const side = Math.min(natW, natH);
-    const sx = Math.max(0, Math.round((natW - side) / 2));
-    const sy = Math.max(0, Math.round((natH - side) / 2));
+    for (let y = 0; y < 5; y++) {
+      for (let x = 0; x < 5; x++) {
+        const px = Math.min(size - 1, Math.floor(((x + 0.5) / 5) * size));
+        const py = Math.min(size - 1, Math.floor(((y + 0.5) / 5) * size));
+        const data = ctx.getImageData(px, py, 1, 1).data;
+        if (data[3] > 0 && (data[0] > 4 || data[1] > 4 || data[2] > 4)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-    const size = 192;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas unavailable");
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+async function renderSquareAvatar(
+  source: CanvasImageSource,
+  natW: number,
+  natH: number
+): Promise<string | null> {
+  const side = Math.min(natW, natH);
+  const sx = Math.max(0, Math.round((natW - side) / 2));
+  const sy = Math.max(0, Math.round((natH - side) / 2));
+  const size = 192;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  try {
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return null;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, sx, sy, side, side, 0, 0, size, size);
+
+    if (isSquareCanvasAllBlack(ctx, size)) {
+      return null;
+    }
 
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.78)
+      canvas.toBlob(resolve, "image/jpeg", 0.8)
     );
-    if (!blob) throw new Error("Could not encode avatar");
+    if (!blob || blob.size === 0) return null;
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
       reader.onerror = () => reject(new Error("Could not read avatar"));
       reader.readAsDataURL(blob);
     });
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function compressAvatarDataUrl(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.decoding = "sync";
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Could not read image"));
+        el.src = objectUrl;
+      });
+      if (typeof img.decode === "function") {
+        await img.decode().catch(() => undefined);
+      }
+      const rendered = await renderSquareAvatar(
+        img,
+        img.naturalWidth || 1,
+        img.naturalHeight || 1
+      );
+      if (rendered) return rendered;
+    } catch {
+      // Fall through to ImageBitmap
+    }
+
+    if (typeof createImageBitmap === "function") {
+      let bmp: ImageBitmap | null = null;
+      try {
+        bmp = await createImageBitmap(file);
+        const rendered = await renderSquareAvatar(
+          bmp,
+          bmp.width || 1,
+          bmp.height || 1
+        );
+        if (rendered) return rendered;
+      } catch {
+        // Fall through
+      } finally {
+        bmp?.close();
+      }
+    }
+
+    throw new Error("Could not process profile photo");
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

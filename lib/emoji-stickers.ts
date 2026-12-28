@@ -678,49 +678,106 @@ export async function createSquareStickerDataUrl(file: File): Promise<string> {
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
+    el.decoding = "sync";
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error("Could not read image"));
       el.src = objectUrl;
     });
-    const natW = img.naturalWidth || 1;
-    const natH = img.naturalHeight || 1;
-    const side = Math.min(natW, natH);
-    const sx = Math.max(0, Math.round((natW - side) / 2));
-    const sy = Math.max(0, Math.round((natH - side) / 2));
+    if (typeof img.decode === "function") {
+      await img.decode().catch(() => undefined);
+    }
 
-    const out = 360;
-    const canvas = document.createElement("canvas");
-    canvas.width = out;
-    canvas.height = out;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas unavailable");
+    const render = async (
+      source: CanvasImageSource,
+      natW: number,
+      natH: number
+    ): Promise<string | null> => {
+      const side = Math.min(natW, natH);
+      const sx = Math.max(0, Math.round((natW - side) / 2));
+      const sy = Math.max(0, Math.round((natH - side) / 2));
+      const out = 360;
+      const canvas = document.createElement("canvas");
+      canvas.width = out;
+      canvas.height = out;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return null;
 
-    // Soft rounded sticker clip
-    const r = 64;
-    ctx.beginPath();
-    ctx.moveTo(r, 0);
-    ctx.lineTo(out - r, 0);
-    ctx.quadraticCurveTo(out, 0, out, r);
-    ctx.lineTo(out, out - r);
-    ctx.quadraticCurveTo(out, out, out - r, out);
-    ctx.lineTo(r, out);
-    ctx.quadraticCurveTo(0, out, 0, out - r);
-    ctx.lineTo(0, r);
-    ctx.quadraticCurveTo(0, 0, r, 0);
-    ctx.closePath();
-    ctx.clip();
+        // Soft rounded sticker clip (WebP/PNG keeps corners transparent instead of black)
+        const r = 64;
+        ctx.beginPath();
+        ctx.moveTo(r, 0);
+        ctx.lineTo(out - r, 0);
+        ctx.quadraticCurveTo(out, 0, out, r);
+        ctx.lineTo(out, out - r);
+        ctx.quadraticCurveTo(out, out, out - r, out);
+        ctx.lineTo(r, out);
+        ctx.quadraticCurveTo(0, out, 0, out - r);
+        ctx.lineTo(0, r);
+        ctx.quadraticCurveTo(0, 0, r, 0);
+        ctx.closePath();
+        ctx.clip();
 
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, out, out);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.82)
-    );
-    if (!blob) throw new Error("Could not encode sticker");
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("Could not read sticker"));
-      reader.readAsDataURL(blob);
-    });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(source, sx, sy, side, side, 0, 0, out, out);
+
+        // Quick black-frame sanity check
+        try {
+          let hasColor = false;
+          for (let y = 1; y <= 3 && !hasColor; y++) {
+            for (let x = 1; x <= 3 && !hasColor; x++) {
+              const d = ctx.getImageData(
+                Math.floor((x / 4) * out),
+                Math.floor((y / 4) * out),
+                1,
+                1
+              ).data;
+              if (d[3] > 0 && (d[0] > 4 || d[1] > 4 || d[2] > 4)) hasColor = true;
+            }
+          }
+          if (!hasColor) return null;
+        } catch {
+          // Ignore readback errors
+        }
+
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/webp", 0.85)
+        );
+        const finalBlob =
+          blob && blob.size > 0
+            ? blob
+            : await new Promise<Blob | null>((resolve) =>
+                canvas.toBlob(resolve, "image/png")
+              );
+        if (!finalBlob || finalBlob.size === 0) return null;
+        return await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Could not read sticker"));
+          reader.readAsDataURL(finalBlob);
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+
+    const primary = await render(img, img.naturalWidth || 1, img.naturalHeight || 1);
+    if (primary) return primary;
+
+    if (typeof createImageBitmap === "function") {
+      let bmp: ImageBitmap | null = null;
+      try {
+        bmp = await createImageBitmap(file);
+        const alt = await render(bmp, bmp.width || 1, bmp.height || 1);
+        if (alt) return alt;
+      } finally {
+        bmp?.close();
+      }
+    }
+
+    throw new Error("Could not encode sticker");
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

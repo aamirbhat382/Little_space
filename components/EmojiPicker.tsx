@@ -91,8 +91,15 @@ export function EmojiPicker({
   }
 
   async function handleCreateCustomSticker(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+    const input = e.target;
+    const file = input.files?.[0];
+    window.setTimeout(() => {
+      try {
+        input.value = "";
+      } catch {
+        // Ignore
+      }
+    }, 0);
     onMediaPickerClose?.();
     if (!file) return;
     setStickerError("");
@@ -297,8 +304,8 @@ export function EmojiPicker({
           <input
             ref={stickerInputRef}
             type="file"
-            accept="image/*"
-            className="hidden"
+            accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.gif"
+            className="sr-only"
             onChange={(e) => void handleCreateCustomSticker(e)}
           />
 

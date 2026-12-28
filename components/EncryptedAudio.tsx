@@ -66,6 +66,9 @@ export function EncryptedAudio({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
 
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const loadingPromiseRef = useRef<Promise<string | null> | null>(null);
+
   const bars = useMemo(() => makeBars(attachment.mediaId, 30), [attachment.mediaId]);
 
   useEffect(() => {
@@ -78,6 +81,39 @@ export function EncryptedAudio({
     }
   }, [attachment.durationSec]);
 
+  // Preload non-viewOnce clips so tapping Play runs synchronously inside the user gesture (fixes silent/blocked iOS & mobile playback)
+  useEffect(() => {
+    if (attachment.viewOnce || url || cachedUrl) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const loaded = await downloadEncryptedMediaUrl(
+          code,
+          attachment,
+          deleteAfterLocalSave
+        );
+        if (cancelled) return;
+        onCacheUrl(attachment.mediaId, loaded);
+        setUrl(loaded);
+      } catch {
+        // Silent during passive preload; user will see retry when tapping play
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment, cachedUrl, code, deleteAfterLocalSave, onCacheUrl, url]);
+
+  // Attach src eagerly once url is known so metadata loads & mobile Safari buffers properly
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !url) return;
+    if (audio.src !== url) {
+      audio.src = url;
+      audio.load();
+    }
+  }, [url]);
+
   useEffect(() => {
     return () => {
       if (audioRef.current) audioRef.current.pause();
@@ -86,48 +122,68 @@ export function EncryptedAudio({
 
   async function ensureLoaded(): Promise<string | null> {
     if (url) return url;
+    if (loadingPromiseRef.current) return loadingPromiseRef.current;
     setLoading(true);
     setFailed(false);
-    try {
-      const playUrl = await downloadEncryptedMediaUrl(
-        code,
-        attachment,
-        deleteAfterLocalSave
-      );
-      if (!attachment.viewOnce) {
-        onCacheUrl(attachment.mediaId, playUrl);
+    setErrorMsg(null);
+    const promise = (async () => {
+      try {
+        const playUrl = await downloadEncryptedMediaUrl(
+          code,
+          attachment,
+          deleteAfterLocalSave
+        );
+        if (!attachment.viewOnce) {
+          onCacheUrl(attachment.mediaId, playUrl);
+        }
+        setUrl(playUrl);
+        return playUrl;
+      } catch {
+        setFailed(true);
+        setErrorMsg("Could not load audio");
+        return null;
+      } finally {
+        setLoading(false);
+        loadingPromiseRef.current = null;
       }
-      setUrl(playUrl);
-      setLoading(false);
-      return playUrl;
-    } catch {
-      setFailed(true);
-      setLoading(false);
-      return null;
-    }
+    })();
+    loadingPromiseRef.current = promise;
+    return promise;
   }
 
   async function togglePlay() {
     if (loading) return;
-    const playUrl = await ensureLoaded();
-    if (!playUrl) return;
-
     const audio = audioRef.current;
     if (!audio) return;
-
-    if (audio.src !== playUrl) audio.src = playUrl;
-    audio.playbackRate = SPEEDS[speedIdx];
 
     if (playing) {
       audio.pause();
       setPlaying(false);
-    } else {
-      try {
-        await audio.play();
-        setPlaying(true);
-      } catch {
-        setFailed(true);
-      }
+      return;
+    }
+
+    setFailed(false);
+    setErrorMsg(null);
+
+    // Use cached URL synchronously when already loaded to keep iOS/Android tap gesture intact
+    const playUrl = url || (await ensureLoaded());
+    if (!playUrl) return;
+
+    if (audio.src !== playUrl) {
+      audio.src = playUrl;
+      audio.load();
+    }
+    audio.muted = false;
+    audio.volume = 1;
+    audio.playbackRate = SPEEDS[speedIdx];
+
+    try {
+      await audio.play();
+      setPlaying(true);
+    } catch {
+      setPlaying(false);
+      setFailed(true);
+      setErrorMsg("Audio unsupported — tap retry");
     }
   }
 
@@ -189,12 +245,18 @@ export function EncryptedAudio({
     <div className="flex w-[248px] max-w-[72vw] items-center gap-3 py-1 sm:w-[276px]">
       <audio
         ref={audioRef}
-        preload="none"
+        preload="metadata"
+        playsInline
         onLoadedMetadata={() => {
           const a = audioRef.current;
           if (a && Number.isFinite(a.duration) && a.duration > 0) {
             setDurationSec(a.duration);
           }
+        }}
+        onPlaying={() => {
+          setPlaying(true);
+          setFailed(false);
+          setErrorMsg(null);
         }}
         onTimeUpdate={() => {
           if (scrubbing) return;
@@ -214,6 +276,11 @@ export function EncryptedAudio({
           if (attachment.viewOnce && onViewOnceFinished) {
             onViewOnceFinished();
           }
+        }}
+        onError={() => {
+          setPlaying(false);
+          setFailed(true);
+          setErrorMsg("Format not supported here");
         }}
         onPause={() => setPlaying(false)}
       />
@@ -322,7 +389,9 @@ export function EncryptedAudio({
         >
           <span className="inline-flex items-center gap-1">
             {failed ? (
-              <span className="text-red-300">Tap play to retry</span>
+              <span className={mine ? "text-red-100" : "text-red-400"}>
+                {errorMsg || "Tap play to retry"}
+              </span>
             ) : (
               <>
                 {attachment.viewOnce ? (

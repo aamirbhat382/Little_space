@@ -5,76 +5,91 @@ export interface CompressedImage {
   height: number;
 }
 
-export async function compressImageForEncryption(
-  file: File,
-  maxDimension = 1280,
-  quality = 0.82
-): Promise<CompressedImage> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    let source: CanvasImageSource;
-    let natW = 0;
-    let natH = 0;
+const MAX_RAW_PASSTHROUGH_BYTES = 1.8 * 1024 * 1024; // Keep crisp PNG screenshots / small photos untouched
+const MAX_SAFE_FALLBACK_BYTES = 3.5 * 1024 * 1024; // Safely under 4 MB /api/media encrypted cap
+const MAX_CANVAS_PIXELS = 4_000_000; // Prevents mobile GPU canvas OOM black frames
 
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("Could not read image"));
-        el.src = objectUrl;
-      });
-      source = img;
-      natW = img.naturalWidth || 1;
-      natH = img.naturalHeight || 1;
-    } catch (imgErr) {
-      if (typeof createImageBitmap === "function") {
-        try {
-          const bmp = await createImageBitmap(file);
-          source = bmp;
-          natW = bmp.width || 1;
-          natH = bmp.height || 1;
-        } catch {
-          if (file.size <= 2.5 * 1024 * 1024) {
-            return {
-              bytes: new Uint8Array(await file.arrayBuffer()),
-              mime: file.type || "image/jpeg",
-              width: 0,
-              height: 0,
-            };
-          }
-          throw imgErr;
+function isCanvasAllBlack(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): boolean {
+  try {
+    const cols = 6;
+    const rows = 6;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const px = Math.min(width - 1, Math.floor(((x + 0.5) / cols) * width));
+        const py = Math.min(height - 1, Math.floor(((y + 0.5) / rows) * height));
+        const data = ctx.getImageData(px, py, 1, 1).data;
+        if (data[3] > 0 && (data[0] > 4 || data[1] > 4 || data[2] > 4)) {
+          return false;
         }
-      } else if (file.size <= 2.5 * 1024 * 1024) {
-        return {
-          bytes: new Uint8Array(await file.arrayBuffer()),
-          mime: file.type || "image/jpeg",
-          width: 0,
-          height: 0,
-        };
-      } else {
-        throw imgErr;
       }
     }
+    return true;
+  } catch {
+    // If readback is blocked, assume OK rather than throwing
+    return false;
+  }
+}
 
-    const scale = Math.min(1, maxDimension / Math.max(natW, natH));
-    const width = Math.max(1, Math.round(natW * scale));
-    const height = Math.max(1, Math.round(natH * scale));
+function inferImageMime(file: File): string {
+  if (file.type && file.type.startsWith("image/")) return file.type;
+  const lower = (file.name || "").toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".heif")) return "image/heif";
+  return "image/jpeg";
+}
 
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Could not process image");
-    }
+function computeSafeDimensions(
+  natW: number,
+  natH: number,
+  maxDimension: number
+): { width: number; height: number } {
+  let scale = Math.min(1, maxDimension / Math.max(natW, natH));
+  if (natW * scale * natH * scale > MAX_CANVAS_PIXELS) {
+    scale = Math.min(scale, Math.sqrt(MAX_CANVAS_PIXELS / (natW * natH)));
+  }
+  return {
+    width: Math.max(1, Math.round(natW * scale)),
+    height: Math.max(1, Math.round(natH * scale)),
+  };
+}
+
+async function renderSourceToJpeg(
+  source: CanvasImageSource,
+  natW: number,
+  natH: number,
+  maxDimension: number,
+  quality: number
+): Promise<CompressedImage | null> {
+  const { width, height } = computeSafeDimensions(natW, natH, maxDimension);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  try {
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return null;
+
+    // Fill solid white first so transparent PNG screenshots never turn pure black in JPEG
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, width, height);
+
+    if (isCanvasAllBlack(ctx, width, height)) {
+      return null;
+    }
 
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", quality)
     );
-    if (!blob) {
-      throw new Error("Could not encode image");
-    }
+    if (!blob || blob.size === 0) return null;
 
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
@@ -83,6 +98,110 @@ export async function compressImageForEncryption(
       width,
       height,
     };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+async function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read dimensions"));
+      el.src = url;
+    });
+    return { width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
+  } catch {
+    return { width: 0, height: 0 };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function compressImageForEncryption(
+  file: File,
+  maxDimension = 1280,
+  quality = 0.82
+): Promise<CompressedImage> {
+  const safeMime = inferImageMime(file);
+  const isDirectlyRenderable =
+    safeMime === "image/png" ||
+    safeMime === "image/jpeg" ||
+    safeMime === "image/webp" ||
+    safeMime === "image/gif";
+
+  // Keep PNG screenshots & already-compact photos completely untouched to avoid canvas black-frame bugs
+  if (
+    isDirectlyRenderable &&
+    maxDimension >= 1280 &&
+    file.size > 0 &&
+    file.size <= MAX_RAW_PASSTHROUGH_BYTES
+  ) {
+    const dims = await readImageDimensions(file);
+    return {
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      mime: safeMime,
+      width: dims.width,
+      height: dims.height,
+    };
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    // 1. Try HTMLImageElement with explicit decode() so mobile browsers finish rasterizing before drawImage
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.decoding = "sync";
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Could not read image"));
+        el.src = objectUrl;
+      });
+      if (typeof img.decode === "function") {
+        await img.decode().catch(() => undefined);
+      }
+      const natW = img.naturalWidth || 1;
+      const natH = img.naturalHeight || 1;
+      const rendered = await renderSourceToJpeg(img, natW, natH, maxDimension, quality);
+      if (rendered) return rendered;
+    } catch {
+      // Fall through to ImageBitmap attempt
+    }
+
+    // 2. Fallback: createImageBitmap (handles some formats / large screenshots better on Android/iOS)
+    if (typeof createImageBitmap === "function") {
+      let bmp: ImageBitmap | null = null;
+      try {
+        bmp = await createImageBitmap(file);
+        const rendered = await renderSourceToJpeg(
+          bmp,
+          bmp.width || 1,
+          bmp.height || 1,
+          maxDimension,
+          quality
+        );
+        if (rendered) return rendered;
+      } catch {
+        // Fall through to raw passthrough
+      } finally {
+        bmp?.close();
+      }
+    }
+
+    // 3. Last-resort safe passthrough (never upload a black canvas when original bytes are valid & under limit)
+    if (file.size > 0 && file.size <= MAX_SAFE_FALLBACK_BYTES) {
+      return {
+        bytes: new Uint8Array(await file.arrayBuffer()),
+        mime: safeMime,
+        width: 0,
+        height: 0,
+      };
+    }
+
+    throw new Error("Could not process image — try a smaller photo or screenshot");
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

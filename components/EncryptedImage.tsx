@@ -106,8 +106,9 @@ export function EncryptedImage({
       <img
         src={url}
         alt="Shared photo"
-        loading="lazy"
+        loading="eager"
         decoding="async"
+        onError={() => setFailed(true)}
         className={
           square
             ? "h-full w-full rounded-xl object-cover"
