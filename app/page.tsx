@@ -53,6 +53,8 @@ import { GalleryView } from "@/components/GalleryView";
 import { JournalCover } from "@/components/JournalCover";
 import { MessageBubble } from "@/components/MessageBubble";
 import { PermissionsCard } from "@/components/PermissionsCard";
+import { PhoneCheckCard } from "@/components/PhoneCheckCard";
+import { PhotoLightbox, type LightboxItem } from "@/components/PhotoLightbox";
 import { PinPad } from "@/components/PinPad";
 import {
   WHATS_NEW_VERSION_KEY,
@@ -273,6 +275,7 @@ export default function Home() {
   const [previewImage, setPreviewImage] = useState<{
     url: string;
     mime?: string;
+    mediaId?: string;
   } | null>(null);
   const [viewOncePreview, setViewOncePreview] = useState<{
     messageId: string;
@@ -394,6 +397,13 @@ export default function Home() {
   const holdTriggeredRef = useRef(false);
   const mediaUrlCacheRef = useRef<Map<string, string>>(new Map());
   const pendingUploadFilesRef = useRef<Map<string, File>>(new Map());
+  const pendingUploadAudioRef = useRef<
+    Map<
+      string,
+      { bytes: Uint8Array; mime: string; durationSec: number; viewOnce?: boolean }
+    >
+  >(new Map());
+  const autoRetryCountRef = useRef<Map<string, number>>(new Map());
   const activeSendStartedAtRef = useRef<Map<string, number>>(new Map());
   const sendChainRef = useRef<Promise<void>>(Promise.resolve());
   const backoffAttemptRef = useRef(0);
@@ -484,6 +494,10 @@ export default function Home() {
 
   const cacheMediaUrl = useCallback((mediaId: string, url: string) => {
     mediaUrlCacheRef.current.set(mediaId, url);
+  }, []);
+
+  const getCachedMediaUrl = useCallback((mediaId: string) => {
+    return mediaUrlCacheRef.current.get(mediaId);
   }, []);
 
   const revokeAllMediaUrls = useCallback(() => {
@@ -789,20 +803,44 @@ export default function Home() {
     if (!activeSecret || !activeProfile) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 
+    const MAX_AUTO_RETRIES = 3;
     const now = Date.now();
-    const candidates = messagesRef.current.filter(
-      (m) =>
-        m.sender === activeProfile.role &&
-        !retryingIdsRef.current.has(m.id) &&
-        (m.status === "failed" ||
-          (m.status === "sending" &&
-            (!activeSendStartedAtRef.current.has(m.id) ||
-              now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000)))
-    );
+    const candidates = messagesRef.current.filter((m) => {
+      if (m.sender !== activeProfile.role) return false;
+      if (retryingIdsRef.current.has(m.id)) return false;
+      if ((autoRetryCountRef.current.get(m.id) ?? 0) >= MAX_AUTO_RETRIES) {
+        return false;
+      }
+      const isRetryableState =
+        m.status === "failed" ||
+        (m.status === "sending" &&
+          (!activeSendStartedAtRef.current.has(m.id) ||
+            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000));
+      if (!isRetryableState) return false;
+      if (m.media && !m.media.iv) {
+        if (m.msgType === "audio") {
+          return pendingUploadAudioRef.current.has(m.id);
+        }
+        if (
+          m.msgType === "image" ||
+          m.msgType === "video" ||
+          m.msgType === "file"
+        ) {
+          return pendingUploadFilesRef.current.has(m.id);
+        }
+      }
+      return true;
+    });
+
+    let sentCount = 0;
 
     for (const msg of candidates) {
       if (!secretRef.current || !profileRef.current) return;
       retryingIdsRef.current.add(msg.id);
+      autoRetryCountRef.current.set(
+        msg.id,
+        (autoRetryCountRef.current.get(msg.id) ?? 0) + 1
+      );
       if (msg.status !== "sending") {
         void commitMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, status: "sending" } : m))
@@ -828,6 +866,58 @@ export default function Home() {
           );
           targetToSend = { ...msg, media: attachment };
           pendingUploadFilesRef.current.delete(msg.id);
+        } else if (msg.msgType === "video" && msg.media && !msg.media.iv) {
+          const pendingFile = pendingUploadFilesRef.current.get(msg.id);
+          if (!pendingFile) {
+            throw new Error("Video file unavailable");
+          }
+          const plainBytes = new Uint8Array(await pendingFile.arrayBuffer());
+          const attachment = await uploadEncryptedVideo(
+            activeSecret.code,
+            plainBytes,
+            pendingFile.type || "video/mp4",
+            msg.media.durationSec || 0,
+            msg.media.width,
+            msg.media.height,
+            undefined,
+            msg.media.mediaId,
+            {
+              isRound: msg.media.isRound,
+              viewOnce: msg.media.viewOnce,
+            }
+          );
+          targetToSend = { ...msg, media: attachment };
+          pendingUploadFilesRef.current.delete(msg.id);
+        } else if (msg.msgType === "file" && msg.media && !msg.media.iv) {
+          const pendingFile = pendingUploadFilesRef.current.get(msg.id);
+          if (!pendingFile) {
+            throw new Error("File unavailable");
+          }
+          const plainBytes = new Uint8Array(await pendingFile.arrayBuffer());
+          const attachment = await uploadEncryptedFile(
+            activeSecret.code,
+            plainBytes,
+            pendingFile.type || "application/octet-stream",
+            pendingFile.name || msg.media.fileName || "shared-file",
+            undefined,
+            msg.media.mediaId
+          );
+          targetToSend = { ...msg, media: attachment };
+          pendingUploadFilesRef.current.delete(msg.id);
+        } else if (msg.msgType === "audio" && msg.media && !msg.media.iv) {
+          const pendingAudio = pendingUploadAudioRef.current.get(msg.id);
+          if (!pendingAudio) {
+            throw new Error("Voice note unavailable");
+          }
+          const attachment = await uploadEncryptedAudio(
+            activeSecret.code,
+            pendingAudio.bytes,
+            pendingAudio.mime,
+            pendingAudio.durationSec,
+            pendingAudio.viewOnce
+          );
+          targetToSend = { ...msg, media: attachment };
+          pendingUploadAudioRef.current.delete(msg.id);
         }
 
         const row = await buildEncryptedMessageRow(
@@ -843,6 +933,9 @@ export default function Home() {
           row
         );
         activeSendStartedAtRef.current.delete(msg.id);
+        autoRetryCountRef.current.delete(msg.id);
+        sentCount += 1;
+        setOnline(true);
         void commitMessages((prev) =>
           prev.map((m) =>
             m.id === msg.id
@@ -867,7 +960,16 @@ export default function Home() {
         retryingIdsRef.current.delete(msg.id);
       }
     }
-  }, [broadcastEncryptedRow, broadcastEvent, commitMessages]);
+
+    if (sentCount > 0) {
+      showTempNotice(
+        `Connection back — sent ${sentCount} queued ${
+          sentCount === 1 ? "message" : "messages"
+        }`,
+        2800
+      );
+    }
+  }, [broadcastEncryptedRow, broadcastEvent, commitMessages, showTempNotice]);
 
   const refreshMessages = useCallback(async (manual = false) => {
     const activeSecret = secretRef.current;
@@ -1800,14 +1902,29 @@ export default function Home() {
       return;
     }
     const now = Date.now();
-    const hasPendingRetry = messages.some(
-      (m) =>
-        m.sender === profile.role &&
-        (m.status === "failed" ||
-          (m.status === "sending" &&
-            (!activeSendStartedAtRef.current.has(m.id) ||
-              now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000)))
-    );
+    const hasPendingRetry = messages.some((m) => {
+      if (m.sender !== profile.role) return false;
+      if ((autoRetryCountRef.current.get(m.id) ?? 0) >= 3) return false;
+      const isRetryableState =
+        m.status === "failed" ||
+        (m.status === "sending" &&
+          (!activeSendStartedAtRef.current.has(m.id) ||
+            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000));
+      if (!isRetryableState) return false;
+      if (m.media && !m.media.iv) {
+        if (m.msgType === "audio") {
+          return pendingUploadAudioRef.current.has(m.id);
+        }
+        if (
+          m.msgType === "image" ||
+          m.msgType === "video" ||
+          m.msgType === "file"
+        ) {
+          return pendingUploadFilesRef.current.has(m.id);
+        }
+      }
+      return true;
+    });
 
     if (!hasPendingRetry) {
       backoffAttemptRef.current = 0;
@@ -1877,6 +1994,8 @@ export default function Home() {
     notifiedIdsRef.current = new Set();
     retryingIdsRef.current = new Set();
     pendingUploadFilesRef.current.clear();
+    pendingUploadAudioRef.current.clear();
+    autoRetryCountRef.current.clear();
     activeSendStartedAtRef.current.clear();
     setSecret(null);
     setProfile(null);
@@ -2532,6 +2651,7 @@ export default function Home() {
         const instantUrl = URL.createObjectURL(file);
         cacheMediaUrl(mediaId, instantUrl);
       }
+      pendingUploadFilesRef.current.set(id, file);
 
       const createdAt = Date.now();
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
@@ -2596,6 +2716,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        pendingUploadFilesRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -2672,6 +2793,7 @@ export default function Home() {
 
       const id = crypto.randomUUID();
       const mediaId = crypto.randomUUID();
+      pendingUploadFilesRef.current.set(id, file);
       const createdAt = Date.now();
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
@@ -2725,6 +2847,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        pendingUploadFilesRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -2782,7 +2905,39 @@ export default function Home() {
       const activeProfile = profileRef.current;
       if (!activeSecret || !activeProfile) return;
 
+      const id = crypto.randomUUID();
+      const mediaId = crypto.randomUUID();
+      const createdAt = Date.now();
+      const disappearSec = prefsRef.current.disappearAfterSec || 0;
+      const initialMessage: ChatMessage = {
+        id,
+        text: "",
+        sender: activeProfile.role,
+        msgType: "audio",
+        createdAt,
+        expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
+        status: "sending",
+        replyTo: replyingTo || undefined,
+        media: {
+          mediaId,
+          iv: "",
+          mime,
+          durationSec,
+          viewOnce: viewOnce || undefined,
+        },
+      };
+      pendingUploadAudioRef.current.set(id, {
+        bytes,
+        mime,
+        durationSec,
+        viewOnce,
+      });
+      setReplyingTo(null);
       setUploadingMedia(true);
+
+      await commitMessages((prev) => [...prev, initialMessage], "immediate");
+      window.requestAnimationFrame(() => scrollToBottom(true));
+
       try {
         const attachment = await uploadEncryptedAudio(
           activeSecret.code,
@@ -2791,50 +2946,48 @@ export default function Home() {
           durationSec,
           viewOnce
         );
-        const id = crypto.randomUUID();
-        const createdAt = Date.now();
-        const disappearSec = prefsRef.current.disappearAfterSec || 0;
-        const message: ChatMessage = {
-          id,
-          text: "",
-          sender: activeProfile.role,
-          msgType: "audio",
-          createdAt,
-          expiresAt: disappearSec > 0 ? createdAt + disappearSec * 1000 : undefined,
-          status: "sending",
-          replyTo: replyingTo || undefined,
+        const readyMessage: ChatMessage = {
+          ...initialMessage,
           media: attachment,
         };
-        setReplyingTo(null);
-
-        await commitMessages((prev) => [...prev, message], "immediate");
-        window.requestAnimationFrame(() => scrollToBottom(true));
-
         const row = await buildEncryptedMessageRow(
           activeSecret.code,
-          message,
+          readyMessage,
           activeProfile.nickname
         );
         void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
-          message,
+          readyMessage,
           activeProfile.nickname,
           row
         );
+        pendingUploadAudioRef.current.delete(id);
         setOnline(true);
         await commitMessages(
           (prev) =>
             prev.map((m) =>
               m.id === id
-                ? { ...m, status: m.status === "sending" ? "sent" : m.status }
+                ? {
+                    ...m,
+                    media: attachment,
+                    status: m.status === "sending" ? "sent" : m.status,
+                  }
                 : m
             ),
           "immediate"
         );
       } catch (err) {
+        setOnline(false);
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, status: "failed" } : m)),
+          "immediate"
+        );
         showTempNotice(
-          err instanceof Error ? err.message : "Could not send voice note.",
+          err instanceof Error
+            ? `${err.message} — will retry automatically.`
+            : "Could not send voice note — will retry automatically.",
           3500
         );
       } finally {
@@ -3192,10 +3345,34 @@ export default function Home() {
 
   const handlePreviewImage = useCallback(
     (url: string, attachment?: MediaAttachment) => {
-      setPreviewImage({ url, mime: attachment?.mime });
+      setPreviewImage({
+        url,
+        mime: attachment?.mime,
+        mediaId: attachment?.mediaId,
+      });
     },
     []
   );
+
+  const lightboxItems = useMemo<LightboxItem[]>(() => {
+    const items: LightboxItem[] = [];
+    for (const m of messages) {
+      if (
+        m.msgType === "image" &&
+        m.media &&
+        !m.media.viewOnce &&
+        !m.viewedOnceAt
+      ) {
+        items.push({
+          id: m.id,
+          media: m.media,
+          caption: m.text || undefined,
+          createdAt: m.createdAt,
+        });
+      }
+    }
+    return items;
+  }, [messages]);
 
   const saveImageUrlToPhone = useCallback(
     async (url: string, mime = "image/jpeg") => {
@@ -3268,6 +3445,7 @@ export default function Home() {
       }
 
       retryingIdsRef.current.add(message.id);
+      autoRetryCountRef.current.delete(message.id);
       await commitMessages(
         (prev) =>
           prev.map((m) =>
@@ -3299,6 +3477,70 @@ export default function Home() {
           );
           targetToSend = { ...message, media: attachment };
           pendingUploadFilesRef.current.delete(message.id);
+        } else if (
+          message.msgType === "video" &&
+          message.media &&
+          !message.media.iv
+        ) {
+          const pendingFile = pendingUploadFilesRef.current.get(message.id);
+          if (!pendingFile) {
+            throw new Error("Original video file unavailable");
+          }
+          const plainBytes = new Uint8Array(await pendingFile.arrayBuffer());
+          const attachment = await uploadEncryptedVideo(
+            activeSecret.code,
+            plainBytes,
+            pendingFile.type || "video/mp4",
+            message.media.durationSec || 0,
+            message.media.width,
+            message.media.height,
+            undefined,
+            message.media.mediaId,
+            {
+              isRound: message.media.isRound,
+              viewOnce: message.media.viewOnce,
+            }
+          );
+          targetToSend = { ...message, media: attachment };
+          pendingUploadFilesRef.current.delete(message.id);
+        } else if (
+          message.msgType === "file" &&
+          message.media &&
+          !message.media.iv
+        ) {
+          const pendingFile = pendingUploadFilesRef.current.get(message.id);
+          if (!pendingFile) {
+            throw new Error("Original file unavailable");
+          }
+          const plainBytes = new Uint8Array(await pendingFile.arrayBuffer());
+          const attachment = await uploadEncryptedFile(
+            activeSecret.code,
+            plainBytes,
+            pendingFile.type || "application/octet-stream",
+            pendingFile.name || message.media.fileName || "shared-file",
+            undefined,
+            message.media.mediaId
+          );
+          targetToSend = { ...message, media: attachment };
+          pendingUploadFilesRef.current.delete(message.id);
+        } else if (
+          message.msgType === "audio" &&
+          message.media &&
+          !message.media.iv
+        ) {
+          const pendingAudio = pendingUploadAudioRef.current.get(message.id);
+          if (!pendingAudio) {
+            throw new Error("Original voice note unavailable");
+          }
+          const attachment = await uploadEncryptedAudio(
+            activeSecret.code,
+            pendingAudio.bytes,
+            pendingAudio.mime,
+            pendingAudio.durationSec,
+            pendingAudio.viewOnce
+          );
+          targetToSend = { ...message, media: attachment };
+          pendingUploadAudioRef.current.delete(message.id);
         }
 
         const row = await buildEncryptedMessageRow(
@@ -3313,6 +3555,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        autoRetryCountRef.current.delete(message.id);
         setOnline(true);
         await commitMessages(
           (prev) =>
@@ -4876,6 +5119,13 @@ export default function Home() {
               onPickerEnd={handleMediaPickerClose}
             />
 
+            <PhoneCheckCard
+              dark={dark}
+              panelClass={panel}
+              mutedClass={muted}
+              accentBg={chatTheme.accentBg}
+            />
+
             <div className={`rounded-3xl border p-4 ${panel}`}>
               <p className="flex items-center gap-1.5 text-sm font-semibold">
                 <Timer size={15} /> Disappearing messages
@@ -5209,41 +5459,57 @@ export default function Home() {
         </div>
       )}
 
-      {previewImage && (
-        <div
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-        >
-          <div className="absolute right-4 top-4 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void saveImageUrlToPhone(previewImage.url, previewImage.mime);
-              }}
-              aria-label="Save photo to phone"
-              className="flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/25"
-            >
-              <Download size={16} /> Save
-            </button>
-            <button
-              type="button"
-              onClick={() => setPreviewImage(null)}
-              aria-label="Close image preview"
-              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
-            >
-              <X size={20} />
-            </button>
-          </div>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={previewImage.url}
-            alt="Full screen shared photo"
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[90dvh] max-w-full rounded-xl object-contain"
+      {previewImage &&
+        (secret &&
+        previewImage.mediaId &&
+        lightboxItems.some((it) => it.media.mediaId === previewImage.mediaId) ? (
+          <PhotoLightbox
+            code={secret.code}
+            items={lightboxItems}
+            initialMediaId={previewImage.mediaId}
+            initialUrl={previewImage.url}
+            getCachedUrl={getCachedMediaUrl}
+            onCacheUrl={cacheMediaUrl}
+            onSave={(url, mime) => {
+              void saveImageUrlToPhone(url, mime);
+            }}
+            onClose={() => setPreviewImage(null)}
           />
-        </div>
-      )}
+        ) : (
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
+          >
+            <div className="absolute right-4 top-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void saveImageUrlToPhone(previewImage.url, previewImage.mime);
+                }}
+                aria-label="Save photo to phone"
+                className="flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/25"
+              >
+                <Download size={16} /> Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="Close image preview"
+                className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewImage.url}
+              alt="Full screen shared photo"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[90dvh] max-w-full rounded-xl object-contain"
+            />
+          </div>
+        ))}
 
       {confirmResetOpen && (
         <div
@@ -5350,15 +5616,10 @@ export default function Home() {
             triggerHaptic(18);
             triggerHeartShower("Developer fee accepted");
             void sendTextMessage(
-              "Deal accepted! I owe the developer: 1 kiss, 1 voice note & 1 cute picture 😌"
+              "Read v2.1 & deal accepted! I owe you: a big hug, a kiss, a voice note & a cute picture"
             );
           }}
-          onDismiss={() => {
-            try {
-              localStorage.setItem(WHATS_NEW_VERSION_KEY, "1");
-            } catch {
-              // ignore storage errors
-            }
+          onSnooze={() => {
             setWhatsNewOpen(false);
           }}
         />
