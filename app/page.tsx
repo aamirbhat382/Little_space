@@ -50,12 +50,24 @@ import { ChatWallpaper } from "@/components/ChatWallpaper";
 import { DecoyNotes } from "@/components/DecoyNotes";
 import { FakeAiChat } from "@/components/FakeAiChat";
 import { GalleryView } from "@/components/GalleryView";
+import { InstallAppCard } from "@/components/InstallAppCard";
 import { JournalCover } from "@/components/JournalCover";
 import { MessageBubble } from "@/components/MessageBubble";
+import { BiometricGate } from "@/components/BiometricGate";
 import { PermissionsCard } from "@/components/PermissionsCard";
 import { PhoneCheckCard } from "@/components/PhoneCheckCard";
 import { PhotoLightbox, type LightboxItem } from "@/components/PhotoLightbox";
 import { PinPad } from "@/components/PinPad";
+import { SecurityLockCard } from "@/components/SecurityLockCard";
+import {
+  isBiometricLockEnabled,
+  loadShakeSensitivity,
+  loadShakeToLockEnabled,
+  saveShakeSensitivity,
+  saveShakeToLockEnabled,
+  SHAKE_THRESHOLDS,
+  type ShakeSensitivity,
+} from "@/lib/device-security";
 import {
   WHATS_NEW_VERSION_KEY,
   WhatsNewModal,
@@ -309,6 +321,13 @@ export default function Home() {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [updateReady, setUpdateReady] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [edgeSwipeDx, setEdgeSwipeDx] = useState(0);
+  const [shakeToLockEnabled, setShakeToLockEnabled] = useState(false);
+  const [shakeSensitivity, setShakeSensitivity] =
+    useState<ShakeSensitivity>("normal");
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [biometricLocked, setBiometricLocked] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState("");
   const [unreadCount, setUnreadCount] = useState(0);
@@ -423,6 +442,11 @@ export default function Home() {
   const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const callReactionSeqRef = useRef(0);
+  const pullStartYRef = useRef<number | null>(null);
+  const pullReadyHapticRef = useRef(false);
+  const edgeSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pushedSubViewRef = useRef(false);
+  const unlockSourceRef = useRef<"gesture" | "pin">("pin");
 
   const recordPartnerLastSeen = useCallback((ts: number, fp?: string) => {
     if (!Number.isFinite(ts) || ts <= 0) return;
@@ -680,9 +704,16 @@ export default function Home() {
     navMeta.content = chromeBg;
   }, [dark, secret, profile, screen, prefs.chatTheme]);
 
+  // Load per-device Shake-to-Lock & Biometric Lock preferences after hydration
+  useEffect(() => {
+    setShakeToLockEnabled(loadShakeToLockEnabled());
+    setShakeSensitivity(loadShakeSensitivity());
+    setBiometricEnabled(isBiometricLockEnabled());
+  }, []);
+
   // Show one-time playful "What's New" reveal popup per device after unlocking chat
   useEffect(() => {
-    if (!secret || !profile || screen !== "chat") return;
+    if (!secret || !profile || screen !== "chat" || biometricLocked) return;
     try {
       if (localStorage.getItem(WHATS_NEW_VERSION_KEY) === "1") return;
     } catch {
@@ -692,7 +723,46 @@ export default function Home() {
       setWhatsNewOpen(true);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [secret, profile, screen]);
+  }, [secret, profile, screen, biometricLocked]);
+
+  // Native hardware/gesture Back button support for overlays & sub-screens
+  useEffect(() => {
+    const inSubView =
+      screen === "profile" ||
+      screen === "settings" ||
+      Boolean(previewImage) ||
+      headerMenuOpen;
+
+    if (inSubView && !pushedSubViewRef.current) {
+      try {
+        window.history.pushState({ lsSubView: true }, "");
+        pushedSubViewRef.current = true;
+      } catch {
+        // Ignore history restrictions in sandboxed iframes
+      }
+    } else if (!inSubView) {
+      pushedSubViewRef.current = false;
+    }
+  }, [screen, previewImage, headerMenuOpen]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      pushedSubViewRef.current = false;
+      if (previewImage) {
+        setPreviewImage(null);
+        return;
+      }
+      if (headerMenuOpen) {
+        setHeaderMenuOpen(false);
+        return;
+      }
+      if (screen === "profile" || screen === "settings") {
+        setScreen("chat");
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [previewImage, headerMenuOpen, screen]);
 
   // Keep mobile chat height locked to visualViewport so keyboard never hides header or input
   useEffect(() => {
@@ -1999,6 +2069,7 @@ export default function Home() {
     activeSendStartedAtRef.current.clear();
     setSecret(null);
     setProfile(null);
+    setBiometricLocked(false);
     setMessages([]);
     setVisibleCount(MESSAGE_PAGE_SIZE);
     setUnreadCount(0);
@@ -2094,62 +2165,136 @@ export default function Home() {
     }
   }, [screen, scrollToBottom, refreshMessages]);
 
-  const openUnlockedSession = useCallback(async (rawSecretJson: string) => {
-    const data = JSON.parse(rawSecretJson) as SecretData;
-    warmRoomCrypto(data.code);
-    const fp = await roomFingerprint(data.code);
-    const nextProfile: LocalProfile = {
-      role: data.role,
-      nickname: data.nickname,
-      roomFingerprint: fp,
-    };
-    await saveProfile(nextProfile);
-    const history = await loadMessages(fp, data.code);
+  // Shake to Lock: two quick spikes within 650ms snaps back to Journal cover instantly
+  useEffect(() => {
+    if (
+      !shakeToLockEnabled ||
+      !secret ||
+      !profile ||
+      (screen !== "chat" && screen !== "profile" && screen !== "settings")
+    ) {
+      return;
+    }
+    const threshold = SHAKE_THRESHOLDS[shakeSensitivity];
+    let lastX: number | null = null;
+    let lastY: number | null = null;
+    let lastZ: number | null = null;
+    let spikeTimes: number[] = [];
+    let lockedAt = 0;
 
-    notifiedIdsRef.current = loadNotifiedIds(fp);
-    let addedOld = false;
-    for (const m of history) {
-      if (m.sender !== nextProfile.role && !notifiedIdsRef.current.has(m.id)) {
-        notifiedIdsRef.current.add(m.id);
-        addedOld = true;
+    const onMotion = (event: DeviceMotionEvent) => {
+      const now = Date.now();
+      if (now - lockedAt < 1200) return;
+
+      const linear = event.acceleration;
+      let magnitude = 0;
+      if (
+        linear &&
+        (linear.x !== null || linear.y !== null || linear.z !== null)
+      ) {
+        const lx = linear.x ?? 0;
+        const ly = linear.y ?? 0;
+        const lz = linear.z ?? 0;
+        magnitude = Math.sqrt(lx * lx + ly * ly + lz * lz);
+      } else {
+        const g = event.accelerationIncludingGravity;
+        if (!g) return;
+        const gx = g.x ?? 0;
+        const gy = g.y ?? 0;
+        const gz = g.z ?? 0;
+        if (lastX !== null && lastY !== null && lastZ !== null) {
+          const dx = gx - lastX;
+          const dy = gy - lastY;
+          const dz = gz - lastZ;
+          magnitude = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        lastX = gx;
+        lastY = gy;
+        lastZ = gz;
       }
-    }
-    if (addedOld) saveNotifiedIds(fp, notifiedIdsRef.current);
 
-    // Load history into refs/state BEFORE setting secret & profile so the sync
-    // useEffect never starts refreshMessages with an empty messagesRef.
-    secretRef.current = data;
-    profileRef.current = nextProfile;
-    messagesRef.current = history;
-    const loadedPrefs = loadRoomPrefs(fp);
-    const loadedRomantic = loadRomanticMeta(fp);
-    const loadedWallpaper = loadCustomWallpaper(fp);
-    const storedLastSeen = loadPartnerLastSeen(fp);
-    const latestPartnerMsgTs = history.reduce(
-      (max, m) => (m.sender !== nextProfile.role && m.createdAt > max ? m.createdAt : max),
-      0
-    );
-    const initialLastSeen = Math.max(storedLastSeen || 0, latestPartnerMsgTs) || null;
-    partnerLastSeenRef.current = initialLastSeen;
-    setPartnerLastSeen(initialLastSeen);
-    if (initialLastSeen && (!storedLastSeen || initialLastSeen > storedLastSeen)) {
-      savePartnerLastSeen(fp, initialLastSeen);
-    }
-    setCustomWallpaperUrl(loadedWallpaper);
-    const cover = resolvePushCover(loadedPrefs);
-    void savePushCoverLocal(cover.title, cover.body);
-    setPartnerName(loadPartnerName(fp));
-    setPrefs(loadedPrefs);
-    romanticMetaRef.current = loadedRomantic;
-    setRomanticMeta(loadedRomantic);
-    setMessages(history);
-    setVisibleCount(MESSAGE_PAGE_SIZE);
-    setUnreadCount(0);
-    setUnlockPin("");
-    setSecret(data);
-    setProfile(nextProfile);
-    setScreen("chat");
-  }, []);
+      if (magnitude >= threshold) {
+        spikeTimes = spikeTimes.filter((t) => now - t < 650);
+        spikeTimes.push(now);
+        if (spikeTimes.length >= 2) {
+          spikeTimes = [];
+          lockedAt = now;
+          triggerHaptic(18);
+          void lockSpace();
+        }
+      }
+    };
+
+    window.addEventListener("devicemotion", onMotion);
+    return () => window.removeEventListener("devicemotion", onMotion);
+  }, [shakeToLockEnabled, shakeSensitivity, secret, profile, screen, lockSpace]);
+
+  const openUnlockedSession = useCallback(
+    async (rawSecretJson: string, source: "gesture" | "pin" = "pin") => {
+      const data = JSON.parse(rawSecretJson) as SecretData;
+      warmRoomCrypto(data.code);
+      const fp = await roomFingerprint(data.code);
+      const nextProfile: LocalProfile = {
+        role: data.role,
+        nickname: data.nickname,
+        roomFingerprint: fp,
+      };
+      await saveProfile(nextProfile);
+      const history = await loadMessages(fp, data.code);
+
+      notifiedIdsRef.current = loadNotifiedIds(fp);
+      let addedOld = false;
+      for (const m of history) {
+        if (m.sender !== nextProfile.role && !notifiedIdsRef.current.has(m.id)) {
+          notifiedIdsRef.current.add(m.id);
+          addedOld = true;
+        }
+      }
+      if (addedOld) saveNotifiedIds(fp, notifiedIdsRef.current);
+
+      // Load history into refs/state BEFORE setting secret & profile so the sync
+      // useEffect never starts refreshMessages with an empty messagesRef.
+      secretRef.current = data;
+      profileRef.current = nextProfile;
+      messagesRef.current = history;
+      const loadedPrefs = loadRoomPrefs(fp);
+      const loadedRomantic = loadRomanticMeta(fp);
+      const loadedWallpaper = loadCustomWallpaper(fp);
+      const storedLastSeen = loadPartnerLastSeen(fp);
+      const latestPartnerMsgTs = history.reduce(
+        (max, m) =>
+          m.sender !== nextProfile.role && m.createdAt > max ? m.createdAt : max,
+        0
+      );
+      const initialLastSeen =
+        Math.max(storedLastSeen || 0, latestPartnerMsgTs) || null;
+      partnerLastSeenRef.current = initialLastSeen;
+      setPartnerLastSeen(initialLastSeen);
+      if (
+        initialLastSeen &&
+        (!storedLastSeen || initialLastSeen > storedLastSeen)
+      ) {
+        savePartnerLastSeen(fp, initialLastSeen);
+      }
+      setCustomWallpaperUrl(loadedWallpaper);
+      const cover = resolvePushCover(loadedPrefs);
+      void savePushCoverLocal(cover.title, cover.body);
+      setPartnerName(loadPartnerName(fp));
+      setPrefs(loadedPrefs);
+      romanticMetaRef.current = loadedRomantic;
+      setRomanticMeta(loadedRomantic);
+      setMessages(history);
+      setVisibleCount(MESSAGE_PAGE_SIZE);
+      setUnreadCount(0);
+      setUnlockPin("");
+      unlockSourceRef.current = source;
+      setBiometricLocked(isBiometricLockEnabled());
+      setSecret(data);
+      setProfile(nextProfile);
+      setScreen("chat");
+    },
+    []
+  );
 
   // Harder secret gesture Step 1: 3 taps on Sparkles icon arms the gesture for 5 seconds
   function handleSparkleGestureTap() {
@@ -2186,7 +2331,7 @@ export default function Home() {
 
       const raw = await unlockGestureVaultPayload();
       if (raw) {
-        await openUnlockedSession(raw);
+        await openUnlockedSession(raw, "gesture");
       } else {
         setUnlockPin("");
         setScreen("pin");
@@ -4280,6 +4425,14 @@ export default function Home() {
               <p className={`text-center text-xs ${muted}`}>{notice}</p>
             )}
 
+            <InstallAppCard
+              dark={dark}
+              panelClass={panel}
+              mutedClass={muted}
+              accentBg={chatTheme.accentBg}
+              onStatusNotice={(msg) => showTempNotice(msg, 2400)}
+            />
+
             <div className={`rounded-3xl border p-4 ${panel}`}>
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -5119,6 +5272,28 @@ export default function Home() {
               onPickerEnd={handleMediaPickerClose}
             />
 
+            <SecurityLockCard
+              dark={dark}
+              panelClass={panel}
+              mutedClass={muted}
+              accentBg={chatTheme.accentBg}
+              shakeEnabled={shakeToLockEnabled}
+              shakeSensitivity={shakeSensitivity}
+              biometricEnabled={biometricEnabled}
+              onShakeChange={(enabled) => {
+                setShakeToLockEnabled(enabled);
+                saveShakeToLockEnabled(enabled);
+              }}
+              onShakeSensitivityChange={(val) => {
+                setShakeSensitivity(val);
+                saveShakeSensitivity(val);
+              }}
+              onBiometricChange={(enabled) => {
+                setBiometricEnabled(enabled);
+              }}
+              onStatusNotice={(msg) => showTempNotice(msg, 2800)}
+            />
+
             <PhoneCheckCard
               dark={dark}
               panelClass={panel}
@@ -5603,7 +5778,27 @@ export default function Home() {
         </div>
       )}
 
-      {whatsNewOpen && (
+      {biometricLocked && secret && profile && (
+        <BiometricGate
+          dark={dark}
+          accentBg={chatTheme.accentBg}
+          onUnlocked={() => setBiometricLocked(false)}
+          onLockBack={() => void lockSpace()}
+          onUsePin={
+            unlockSourceRef.current === "gesture" && vault
+              ? () => {
+                  void lockSpace().then(() => {
+                    setUnlockPin("");
+                    setError("");
+                    setScreen("pin");
+                  });
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {whatsNewOpen && !biometricLocked && (
         <WhatsNewModal
           dark={dark}
           onAccept={() => {
@@ -6367,9 +6562,87 @@ export default function Home() {
                       </div>
                     )}
 
+                    {pullDistance > 8 && (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          transform: `translate(-50%, ${Math.min(48, pullDistance - 24)}px)`,
+                          opacity: Math.min(1, pullDistance / 40),
+                        }}
+                        className={`pointer-events-none absolute left-1/2 top-2 z-30 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium shadow-md backdrop-blur-md transition-opacity ${
+                          dark
+                            ? "border-white/12 bg-[#252622]/90 text-[#f0ebe2]"
+                            : "border-black/[0.08] bg-white/95 text-[#332e26]"
+                        }`}
+                      >
+                        <RefreshCw
+                          size={12}
+                          style={{
+                            transform: `rotate(${Math.min(360, pullDistance * 5)}deg)`,
+                          }}
+                          className={
+                            syncing || pullDistance >= 52 ? "text-rose-500" : ""
+                          }
+                        />
+                        <span>
+                          {pullDistance >= 52 ? "Release to sync" : "Pull to sync"}
+                        </span>
+                      </div>
+                    )}
+
                     <div
                       ref={chatScrollRef}
                       onScroll={handleChatScroll}
+                      onTouchStart={(e) => {
+                        const el = chatScrollRef.current;
+                        if (el && el.scrollTop <= 1 && e.touches.length === 1) {
+                          pullStartYRef.current = e.touches[0].clientY;
+                          pullReadyHapticRef.current = false;
+                        } else {
+                          pullStartYRef.current = null;
+                        }
+                      }}
+                      onTouchMove={(e) => {
+                        const el = chatScrollRef.current;
+                        if (
+                          pullStartYRef.current === null ||
+                          !el ||
+                          e.touches.length !== 1
+                        ) {
+                          return;
+                        }
+                        if (el.scrollTop > 1) {
+                          pullStartYRef.current = null;
+                          setPullDistance(0);
+                          return;
+                        }
+                        const dy = e.touches[0].clientY - pullStartYRef.current;
+                        if (dy > 6) {
+                          const damped = Math.min(82, (dy - 6) * 0.48);
+                          setPullDistance(damped);
+                          if (damped >= 52 && !pullReadyHapticRef.current) {
+                            pullReadyHapticRef.current = true;
+                            triggerHaptic(10);
+                          }
+                        } else {
+                          setPullDistance(0);
+                        }
+                      }}
+                      onTouchEnd={() => {
+                        const shouldSync = pullDistance >= 52;
+                        pullStartYRef.current = null;
+                        pullReadyHapticRef.current = false;
+                        setPullDistance(0);
+                        if (shouldSync) {
+                          void refreshMessages(true);
+                          showTempNotice("Syncing messages…", 1600);
+                        }
+                      }}
+                      onTouchCancel={() => {
+                        pullStartYRef.current = null;
+                        pullReadyHapticRef.current = false;
+                        setPullDistance(0);
+                      }}
                       className="ls-scroll relative z-10 h-full w-full overflow-y-auto overscroll-contain"
                       aria-live="polite"
                     >
@@ -6610,15 +6883,61 @@ export default function Home() {
             )}
 
             {screen === "profile" && (
-              <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-8">
-                <section className="ls-fade-up mx-auto max-w-[680px] space-y-4">
+              <div
+                onTouchStart={(e) => {
+                  if (e.touches.length === 1 && e.touches[0].clientX <= 36) {
+                    edgeSwipeStartRef.current = {
+                      x: e.touches[0].clientX,
+                      y: e.touches[0].clientY,
+                    };
+                  } else {
+                    edgeSwipeStartRef.current = null;
+                  }
+                }}
+                onTouchMove={(e) => {
+                  const start = edgeSwipeStartRef.current;
+                  if (!start || e.touches.length !== 1) return;
+                  const dx = e.touches[0].clientX - start.x;
+                  const dy = e.touches[0].clientY - start.y;
+                  if (Math.abs(dy) > Math.abs(dx) * 1.2) {
+                    edgeSwipeStartRef.current = null;
+                    setEdgeSwipeDx(0);
+                    return;
+                  }
+                  if (dx > 0) setEdgeSwipeDx(Math.min(120, dx));
+                }}
+                onTouchEnd={() => {
+                  const shouldBack = edgeSwipeDx >= 72;
+                  edgeSwipeStartRef.current = null;
+                  setEdgeSwipeDx(0);
+                  if (shouldBack) {
+                    triggerHaptic(10);
+                    setScreen("chat");
+                  }
+                }}
+                onTouchCancel={() => {
+                  edgeSwipeStartRef.current = null;
+                  setEdgeSwipeDx(0);
+                }}
+                className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-[max(2rem,env(safe-area-inset-bottom))]"
+              >
+                <section
+                  style={
+                    edgeSwipeDx > 0
+                      ? { transform: `translateX(${edgeSwipeDx}px)` }
+                      : undefined
+                  }
+                  className={`ls-screen-push mx-auto max-w-[680px] space-y-4 ${
+                    edgeSwipeDx === 0 ? "transition-transform duration-150" : ""
+                  }`}
+                >
                   {/* Top Bar */}
                   <div className="flex items-center justify-between gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => setScreen("chat")}
                       aria-label="Back to chat"
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors ${panel}`}
+                      className={`ls-press inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors ${panel}`}
                     >
                       <ArrowLeft size={16} />
                       <span>Chat</span>
@@ -6909,15 +7228,61 @@ export default function Home() {
             )}
 
             {screen === "settings" && (
-              <div className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-6">
-                <section className="ls-fade-up mx-auto max-w-[680px] space-y-4">
+              <div
+                onTouchStart={(e) => {
+                  if (e.touches.length === 1 && e.touches[0].clientX <= 36) {
+                    edgeSwipeStartRef.current = {
+                      x: e.touches[0].clientX,
+                      y: e.touches[0].clientY,
+                    };
+                  } else {
+                    edgeSwipeStartRef.current = null;
+                  }
+                }}
+                onTouchMove={(e) => {
+                  const start = edgeSwipeStartRef.current;
+                  if (!start || e.touches.length !== 1) return;
+                  const dx = e.touches[0].clientX - start.x;
+                  const dy = e.touches[0].clientY - start.y;
+                  if (Math.abs(dy) > Math.abs(dx) * 1.2) {
+                    edgeSwipeStartRef.current = null;
+                    setEdgeSwipeDx(0);
+                    return;
+                  }
+                  if (dx > 0) setEdgeSwipeDx(Math.min(120, dx));
+                }}
+                onTouchEnd={() => {
+                  const shouldBack = edgeSwipeDx >= 72;
+                  edgeSwipeStartRef.current = null;
+                  setEdgeSwipeDx(0);
+                  if (shouldBack) {
+                    triggerHaptic(10);
+                    setScreen("chat");
+                  }
+                }}
+                onTouchCancel={() => {
+                  edgeSwipeStartRef.current = null;
+                  setEdgeSwipeDx(0);
+                }}
+                className="ls-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5 pb-[max(1.75rem,env(safe-area-inset-bottom))]"
+              >
+                <section
+                  style={
+                    edgeSwipeDx > 0
+                      ? { transform: `translateX(${edgeSwipeDx}px)` }
+                      : undefined
+                  }
+                  className={`ls-screen-push mx-auto max-w-[680px] space-y-4 ${
+                    edgeSwipeDx === 0 ? "transition-transform duration-150" : ""
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-3 pt-1">
                     <div className="flex items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() => setScreen("chat")}
                         aria-label="Back to chat"
-                        className={`flex h-10 w-10 items-center justify-center rounded-full border transition-colors ${panel}`}
+                        className={`ls-press flex h-10 w-10 items-center justify-center rounded-full border transition-colors ${panel}`}
                       >
                         <ArrowLeft size={17} />
                       </button>

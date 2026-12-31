@@ -15,6 +15,12 @@ export const metadata: Metadata = {
     title: "Little Space",
   },
   manifest: "/manifest.webmanifest",
+  formatDetection: {
+    telephone: false,
+    date: false,
+    email: false,
+    address: false,
+  },
   icons: {
     icon: "/icons/icon-192.png",
     apple: "/icons/icon-192.png",
