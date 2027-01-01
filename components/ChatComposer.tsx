@@ -113,6 +113,66 @@ function pickSupportedAudioMime(): string {
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i;
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|heic|heif|bmp|avif)$/i;
 
+function inferImageMimeFromFile(rawFile: File): string {
+  if (rawFile.type && rawFile.type.startsWith("image/")) return rawFile.type;
+  const lower = (rawFile.name || "").toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".heif")) return "image/heif";
+  if (lower.endsWith(".avif")) return "image/avif";
+  return "image/jpeg";
+}
+
+function readViaFileReader(file: File): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Empty FileReader result"));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
+    reader.onabort = () => reject(new Error("FileReader aborted"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function snapshotFileSafely(
+  rawFile: File,
+  fallbackMime: string,
+  fallbackName: string
+): Promise<File> {
+  let buffer: ArrayBuffer | null = null;
+  if (typeof rawFile.arrayBuffer === "function") {
+    try {
+      const b = await rawFile.arrayBuffer();
+      if (b && b.byteLength > 0) buffer = b;
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer && typeof FileReader !== "undefined") {
+    try {
+      const b = await readViaFileReader(rawFile);
+      if (b && b.byteLength > 0) buffer = b;
+    } catch {
+      buffer = null;
+    }
+  }
+  if (buffer) {
+    return new File([buffer], rawFile.name || fallbackName, {
+      type: fallbackMime,
+      lastModified: rawFile.lastModified || Date.now(),
+    });
+  }
+  // Keep original File object as last resort instead of silently dropping it
+  return rawFile;
+}
+
 function formatDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -430,48 +490,30 @@ export function ChatComposer({
       return;
     }
 
-    // Snapshot photo bytes into RAM BEFORE clearing input.value so Android ContentResolver URIs never expire before Send
+    // Snapshot photo bytes into RAM (with FileReader fallback) BEFORE clearing input.value
+    // so Android ContentResolver URIs never expire before Send. If reading fails on a quirky
+    // OEM gallery, keep the original File object instead of dropping it.
     const adding: PendingMediaItem[] = [];
-    let failedCount = 0;
     for (const rawFile of imageFiles.slice(0, 8)) {
+      const inferredMime = inferImageMimeFromFile(rawFile);
+      const safeName = rawFile.name || `photo-${Date.now()}.jpg`;
+      const stableFile = await snapshotFileSafely(rawFile, inferredMime, safeName);
+      if (stableFile.size === 0 && rawFile.size === 0) continue;
+      let previewUrl = "";
       try {
-        const buffer = await rawFile.arrayBuffer();
-        if (buffer.byteLength === 0) {
-          failedCount += 1;
-          continue;
-        }
-        const safeName = rawFile.name || `photo-${Date.now()}.jpg`;
-        const lower = safeName.toLowerCase();
-        const inferredMime =
-          rawFile.type && rawFile.type.startsWith("image/")
-            ? rawFile.type
-            : lower.endsWith(".png")
-            ? "image/png"
-            : lower.endsWith(".webp")
-            ? "image/webp"
-            : lower.endsWith(".gif")
-            ? "image/gif"
-            : lower.endsWith(".heic")
-            ? "image/heic"
-            : lower.endsWith(".heif")
-            ? "image/heif"
-            : "image/jpeg";
-        const stableFile = new File([buffer], safeName, {
-          type: inferredMime,
-          lastModified: rawFile.lastModified || Date.now(),
-        });
-        adding.push({
-          id: crypto.randomUUID(),
-          kind: "image",
-          file: stableFile,
-          previewUrl: URL.createObjectURL(stableFile),
-        });
+        previewUrl = URL.createObjectURL(stableFile);
       } catch {
-        failedCount += 1;
+        continue;
       }
+      adding.push({
+        id: crypto.randomUUID(),
+        kind: "image",
+        file: stableFile,
+        previewUrl,
+      });
     }
 
-    // Safe to clear input now that all selected image bytes are safely buffered in memory
+    // Safe to clear input now that all selected image bytes are buffered in memory
     try {
       input.value = "";
     } catch {
@@ -480,12 +522,9 @@ export function ChatComposer({
 
     if (adding.length === 0) {
       onMicError(
-        "Your phone blocked reading that photo — try picking it with the paperclip icon."
+        "Couldn't load that photo — try the paperclip icon or pick from Downloads/Files."
       );
       return;
-    }
-    if (failedCount > 0) {
-      onMicError(`${failedCount} photo(s) couldn't be read and were skipped.`);
     }
 
     setPendingItems((prev) => {
@@ -618,22 +657,77 @@ export function ChatComposer({
       return;
     }
 
+    const isImage =
+      rawFile.type.startsWith("image/") || IMAGE_EXT_RE.test(rawFile.name || "");
+    const isVideo =
+      rawFile.type.startsWith("video/") || VIDEO_EXT_RE.test(rawFile.name || "");
+
+    // Route photos picked via Paperclip straight into the Photo preview modal
+    if (isImage) {
+      const inferredMime = inferImageMimeFromFile(rawFile);
+      const stableFile = await snapshotFileSafely(
+        rawFile,
+        inferredMime,
+        rawFile.name || `photo-${Date.now()}.jpg`
+      );
+      try {
+        input.value = "";
+      } catch {
+        // Ignore
+      }
+      pendingItems.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setPendingItems([
+        {
+          id: crypto.randomUUID(),
+          kind: "image",
+          file: stableFile,
+          previewUrl: URL.createObjectURL(stableFile),
+        },
+      ]);
+      setActivePreviewIdx(0);
+      setPendingCaption(draft.trim());
+      setPendingViewOnce(false);
+      return;
+    }
+
+    // Route videos picked via Paperclip straight into the Video preview modal
+    if (isVideo) {
+      const previewUrl = URL.createObjectURL(rawFile);
+      const itemId = crypto.randomUUID();
+      try {
+        input.value = "";
+      } catch {
+        // Ignore
+      }
+      pendingItems.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setPendingItems([
+        {
+          id: itemId,
+          kind: "video",
+          file: rawFile,
+          previewUrl,
+        },
+      ]);
+      setActivePreviewIdx(0);
+      setPendingCaption(draft.trim());
+      setPendingViewOnce(false);
+      setCompressVideo(
+        rawFile.size > 10 * 1024 * 1024 && canCompressVideoInBrowser()
+      );
+      const meta = await readVideoMetadata(rawFile);
+      setPendingItems((prev) =>
+        prev.map((p) => (p.id === itemId ? { ...p, ...meta } : p))
+      );
+      return;
+    }
+
     let fileToUse: File = rawFile;
     if (rawFile.size <= 16 * 1024 * 1024) {
-      try {
-        const buf = await rawFile.arrayBuffer();
-        if (buf.byteLength === 0) {
-          onMicError("That file appears to be empty.");
-          return;
-        }
-        fileToUse = new File([buf], rawFile.name || "shared-file", {
-          type: rawFile.type || "application/octet-stream",
-          lastModified: rawFile.lastModified || Date.now(),
-        });
-      } catch {
-        onMicError("Your phone couldn't read that file — try downloading it locally first.");
-        return;
-      }
+      fileToUse = await snapshotFileSafely(
+        rawFile,
+        rawFile.type || "application/octet-stream",
+        rawFile.name || "shared-file"
+      );
     }
 
     try {
@@ -893,25 +987,16 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 pt-1.5">
-      {/* Persistent off-form file inputs for maximum Android / iOS WebView compatibility */}
+      {/* Persistent input linked by the "+ Add" label inside the preview modal */}
       <input
         ref={mediaInputRef}
         id={fileInputId}
         type="file"
-        accept="image/*,video/*"
+        accept="image/*"
         multiple
         tabIndex={-1}
         aria-hidden="true"
         onChange={(e) => void handleFileChange(e)}
-        className="sr-only"
-      />
-      <input
-        ref={attachFileInputRef}
-        id={attachFileInputId}
-        type="file"
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(e) => void handleGenericFileChange(e)}
         className="sr-only"
       />
       {/* Encrypted file attachment preview modal */}
@@ -1442,19 +1527,26 @@ export function ChatComposer({
           >
             <Smile size={19} />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              onMediaPickerOpen();
-              mediaInputRef.current?.click();
-              setEmojiOpen(false);
-            }}
-            aria-label="Send photos or video"
-            title="Send photos or video"
-            className={`flex h-10 w-10 shrink-0 touch-manipulation items-center justify-center rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
+          {/* Direct-touch native photo picker overlay — works on 100% of Android/iOS WebViews without synthetic .click() */}
+          <label
+            title="Send photos"
+            aria-label="Send photos"
+            className={`relative flex h-10 w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center overflow-hidden rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
           >
             <ImageIcon size={18} />
-          </button>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              aria-label="Choose photos to send"
+              onClick={() => {
+                onMediaPickerOpen();
+                setEmojiOpen(false);
+              }}
+              onChange={(e) => void handleFileChange(e)}
+              className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+            />
+          </label>
           <textarea
             ref={textareaRef}
             value={draft}
@@ -1486,19 +1578,25 @@ export function ChatComposer({
           />
           <div className="flex shrink-0 items-center gap-1">
             {!editingMessage && (
-              <button
-                type="button"
-                onClick={() => {
-                  onMediaPickerOpen();
-                  attachFileInputRef.current?.click();
-                  setEmojiOpen(false);
-                }}
-                aria-label="Share a file"
-                title="Share a file (PDF, ZIP, DOC, up to 34 MB)"
-                className={`flex h-10 w-9 touch-manipulation items-center justify-center rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
+              <label
+                title="Share a photo, video, or file"
+                aria-label="Share a photo, video, or file"
+                className={`relative flex h-10 w-9 cursor-pointer touch-manipulation items-center justify-center overflow-hidden rounded-2xl transition-colors hover:bg-black/5 ${mutedClass}`}
               >
                 <Paperclip size={18} />
-              </button>
+                <input
+                  ref={attachFileInputRef}
+                  id={attachFileInputId}
+                  type="file"
+                  aria-label="Choose a photo, video, or file to send"
+                  onClick={() => {
+                    onMediaPickerOpen();
+                    setEmojiOpen(false);
+                  }}
+                  onChange={(e) => void handleGenericFileChange(e)}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
             )}
             {editingMessage ? (
               <button

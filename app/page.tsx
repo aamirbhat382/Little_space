@@ -1935,9 +1935,6 @@ export default function Home() {
     };
 
     const onFocus = () => {
-      window.setTimeout(() => {
-        pickingMediaRef.current = false;
-      }, 500);
       if (screenRef.current === "chat" && isAtBottomRef.current) {
         setUnreadCount(0);
       }
