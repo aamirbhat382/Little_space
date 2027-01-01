@@ -5,8 +5,9 @@ export interface CompressedImage {
   height: number;
 }
 
-const MAX_RAW_PASSTHROUGH_BYTES = 1.8 * 1024 * 1024; // Keep crisp PNG screenshots / small photos untouched
-const MAX_SAFE_FALLBACK_BYTES = 3.5 * 1024 * 1024; // Safely under 4 MB /api/media encrypted cap
+const MAX_RAW_PASSTHROUGH_BYTES = 1.4 * 1024 * 1024; // Keep crisp PNG screenshots / small photos untouched
+const MAX_COMPRESSED_BYTES = 3.3 * 1024 * 1024; // Safely under 4 MB /api/media encrypted cap
+const MAX_SAFE_FALLBACK_BYTES = 3.3 * 1024 * 1024;
 const MAX_CANVAS_PIXELS = 4_000_000; // Prevents mobile GPU canvas OOM black frames
 
 function isCanvasAllBlack(
@@ -67,41 +68,52 @@ async function renderSourceToJpeg(
   maxDimension: number,
   quality: number
 ): Promise<CompressedImage | null> {
-  const { width, height } = computeSafeDimensions(natW, natH, maxDimension);
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  try {
-    const ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) return null;
+  const attempts: Array<{ dim: number; q: number }> = [
+    { dim: maxDimension, q: quality },
+    { dim: Math.min(maxDimension, 1280), q: Math.min(quality, 0.72) },
+    { dim: Math.min(maxDimension, 960), q: 0.58 },
+  ];
 
-    // Fill solid white first so transparent PNG screenshots never turn pure black in JPEG
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, width, height);
+  for (const step of attempts) {
+    const { width, height } = computeSafeDimensions(natW, natH, step.dim);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) return null;
 
-    if (isCanvasAllBlack(ctx, width, height)) {
-      return null;
+      // Fill solid white first so transparent PNG screenshots never turn pure black in JPEG
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, width, height);
+
+      if (isCanvasAllBlack(ctx, width, height)) {
+        return null;
+      }
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", step.q)
+      );
+      if (!blob || blob.size === 0) return null;
+
+      if (blob.size <= MAX_COMPRESSED_BYTES || step === attempts[attempts.length - 1]) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        return {
+          bytes,
+          mime: "image/jpeg",
+          width,
+          height,
+        };
+      }
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
-
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", quality)
-    );
-    if (!blob || blob.size === 0) return null;
-
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    return {
-      bytes,
-      mime: "image/jpeg",
-      width,
-      height,
-    };
-  } finally {
-    canvas.width = 0;
-    canvas.height = 0;
   }
+  return null;
 }
 
 async function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
@@ -191,14 +203,24 @@ export async function compressImageForEncryption(
       }
     }
 
-    // 3. Last-resort safe passthrough (never upload a black canvas when original bytes are valid & under limit)
-    if (file.size > 0 && file.size <= MAX_SAFE_FALLBACK_BYTES) {
+    // 3. Last-resort safe passthrough (only for formats all phones can render; never silently ship undecodable HEIC/HEIF)
+    if (
+      isDirectlyRenderable &&
+      file.size > 0 &&
+      file.size <= MAX_SAFE_FALLBACK_BYTES
+    ) {
       return {
         bytes: new Uint8Array(await file.arrayBuffer()),
         mime: safeMime,
         width: 0,
         height: 0,
       };
+    }
+
+    if (safeMime === "image/heic" || safeMime === "image/heif") {
+      throw new Error(
+        "This iPhone HEIC photo couldn't be converted — try sharing as JPG or taking a screenshot."
+      );
     }
 
     throw new Error("Could not process image — try a smaller photo or screenshot");

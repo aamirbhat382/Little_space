@@ -881,11 +881,12 @@ export default function Home() {
       if ((autoRetryCountRef.current.get(m.id) ?? 0) >= MAX_AUTO_RETRIES) {
         return false;
       }
+      const staleMs = m.msgType === "text" ? 18_000 : 60_000;
       const isRetryableState =
         m.status === "failed" ||
         (m.status === "sending" &&
           (!activeSendStartedAtRef.current.has(m.id) ||
-            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000));
+            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > staleMs));
       if (!isRetryableState) return false;
       if (m.media && !m.media.iv) {
         if (m.msgType === "audio") {
@@ -917,6 +918,7 @@ export default function Home() {
         );
       }
 
+      activeSendStartedAtRef.current.set(msg.id, Date.now());
       try {
         let targetToSend = msg;
         if (msg.msgType === "image" && msg.media && !msg.media.iv) {
@@ -925,17 +927,24 @@ export default function Home() {
             throw new Error("Photo file unavailable");
           }
           const compressed = await compressImageForEncryption(pendingFile);
+          // Always generate a fresh mediaId on retry so a late duplicate request
+          // can never overwrite storage with a mismatched AES-GCM IV.
           const attachment = await uploadEncryptedImage(
             activeSecret.code,
             compressed.bytes,
             compressed.mime,
             compressed.width,
             compressed.height,
-            Boolean(msg.media.viewOnce),
-            msg.media.mediaId
+            Boolean(msg.media.viewOnce)
           );
+          const prevPreview = mediaUrlCacheRef.current.get(msg.media.mediaId);
+          if (prevPreview && !attachment.viewOnce) {
+            cacheMediaUrl(attachment.mediaId, prevPreview);
+          }
           targetToSend = { ...msg, media: attachment };
-          pendingUploadFilesRef.current.delete(msg.id);
+          await commitMessages((prev) =>
+            prev.map((m) => (m.id === msg.id ? { ...m, media: attachment } : m))
+          );
         } else if (msg.msgType === "video" && msg.media && !msg.media.iv) {
           const pendingFile = pendingUploadFilesRef.current.get(msg.id);
           if (!pendingFile) {
@@ -950,14 +959,20 @@ export default function Home() {
             msg.media.width,
             msg.media.height,
             undefined,
-            msg.media.mediaId,
+            undefined,
             {
               isRound: msg.media.isRound,
               viewOnce: msg.media.viewOnce,
             }
           );
+          const prevPreview = mediaUrlCacheRef.current.get(msg.media.mediaId);
+          if (prevPreview && !attachment.viewOnce) {
+            cacheMediaUrl(attachment.mediaId, prevPreview);
+          }
           targetToSend = { ...msg, media: attachment };
-          pendingUploadFilesRef.current.delete(msg.id);
+          await commitMessages((prev) =>
+            prev.map((m) => (m.id === msg.id ? { ...m, media: attachment } : m))
+          );
         } else if (msg.msgType === "file" && msg.media && !msg.media.iv) {
           const pendingFile = pendingUploadFilesRef.current.get(msg.id);
           if (!pendingFile) {
@@ -970,10 +985,12 @@ export default function Home() {
             pendingFile.type || "application/octet-stream",
             pendingFile.name || msg.media.fileName || "shared-file",
             undefined,
-            msg.media.mediaId
+            undefined
           );
           targetToSend = { ...msg, media: attachment };
-          pendingUploadFilesRef.current.delete(msg.id);
+          await commitMessages((prev) =>
+            prev.map((m) => (m.id === msg.id ? { ...m, media: attachment } : m))
+          );
         } else if (msg.msgType === "audio" && msg.media && !msg.media.iv) {
           const pendingAudio = pendingUploadAudioRef.current.get(msg.id);
           if (!pendingAudio) {
@@ -987,7 +1004,9 @@ export default function Home() {
             pendingAudio.viewOnce
           );
           targetToSend = { ...msg, media: attachment };
-          pendingUploadAudioRef.current.delete(msg.id);
+          await commitMessages((prev) =>
+            prev.map((m) => (m.id === msg.id ? { ...m, media: attachment } : m))
+          );
         }
 
         const row = await buildEncryptedMessageRow(
@@ -995,13 +1014,15 @@ export default function Home() {
           targetToSend,
           activeProfile.nickname
         );
-        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           targetToSend,
           activeProfile.nickname,
           row
         );
+        void broadcastEncryptedRow(row);
+        pendingUploadFilesRef.current.delete(msg.id);
+        pendingUploadAudioRef.current.delete(msg.id);
         activeSendStartedAtRef.current.delete(msg.id);
         autoRetryCountRef.current.delete(msg.id);
         sentCount += 1;
@@ -1039,7 +1060,7 @@ export default function Home() {
         2800
       );
     }
-  }, [broadcastEncryptedRow, broadcastEvent, commitMessages, showTempNotice]);
+  }, [broadcastEncryptedRow, broadcastEvent, cacheMediaUrl, commitMessages, showTempNotice]);
 
   const refreshMessages = useCallback(async (manual = false) => {
     const activeSecret = secretRef.current;
@@ -1975,11 +1996,12 @@ export default function Home() {
     const hasPendingRetry = messages.some((m) => {
       if (m.sender !== profile.role) return false;
       if ((autoRetryCountRef.current.get(m.id) ?? 0) >= 3) return false;
+      const staleMs = m.msgType === "text" ? 18_000 : 60_000;
       const isRetryableState =
         m.status === "failed" ||
         (m.status === "sending" &&
           (!activeSendStartedAtRef.current.has(m.id) ||
-            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > 18_000));
+            now - (activeSendStartedAtRef.current.get(m.id) ?? 0) > staleMs));
       if (!isRetryableState) return false;
       if (m.media && !m.media.iv) {
         if (m.msgType === "audio") {
@@ -2656,6 +2678,7 @@ export default function Home() {
       pendingUploadFilesRef.current.set(id, file);
 
       const createdAt = Date.now();
+      activeSendStartedAtRef.current.set(id, createdAt);
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
         id,
@@ -2698,18 +2721,25 @@ export default function Home() {
           ...initialMessage,
           media: attachment,
         };
+        await commitMessages(
+          (prev) =>
+            prev.map((m) => (m.id === id ? { ...m, media: attachment } : m)),
+          "immediate"
+        );
         const row = await buildEncryptedMessageRow(
           activeSecret.code,
           readyMessage,
           activeProfile.nickname
         );
-        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           readyMessage,
           activeProfile.nickname,
           row
         );
+        // Broadcast only after durable DB write + storage upload succeeded
+        void broadcastEncryptedRow(row);
+        activeSendStartedAtRef.current.delete(id);
         pendingUploadFilesRef.current.delete(id);
         if (viewOnce) {
           URL.revokeObjectURL(instantUrl);
@@ -2735,6 +2765,7 @@ export default function Home() {
           "immediate"
         );
       } catch (err) {
+        activeSendStartedAtRef.current.delete(id);
         setOnline(false);
         await commitMessages(
           (prev) =>
@@ -2799,6 +2830,7 @@ export default function Home() {
       pendingUploadFilesRef.current.set(id, file);
 
       const createdAt = Date.now();
+      activeSendStartedAtRef.current.set(id, createdAt);
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
         id,
@@ -2861,6 +2893,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        activeSendStartedAtRef.current.delete(id);
         pendingUploadFilesRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
@@ -2888,6 +2921,7 @@ export default function Home() {
           "immediate"
         );
       } catch (err) {
+        activeSendStartedAtRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -2940,6 +2974,7 @@ export default function Home() {
       const mediaId = crypto.randomUUID();
       pendingUploadFilesRef.current.set(id, file);
       const createdAt = Date.now();
+      activeSendStartedAtRef.current.set(id, createdAt);
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
         id,
@@ -2992,6 +3027,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        activeSendStartedAtRef.current.delete(id);
         pendingUploadFilesRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
@@ -3019,6 +3055,7 @@ export default function Home() {
           "immediate"
         );
       } catch (err) {
+        activeSendStartedAtRef.current.delete(id);
         setUploadProgressMap((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -3053,6 +3090,7 @@ export default function Home() {
       const id = crypto.randomUUID();
       const mediaId = crypto.randomUUID();
       const createdAt = Date.now();
+      activeSendStartedAtRef.current.set(id, createdAt);
       const disappearSec = prefsRef.current.disappearAfterSec || 0;
       const initialMessage: ChatMessage = {
         id,
@@ -3107,6 +3145,7 @@ export default function Home() {
           activeProfile.nickname,
           row
         );
+        activeSendStartedAtRef.current.delete(id);
         pendingUploadAudioRef.current.delete(id);
         setOnline(true);
         await commitMessages(
@@ -3123,6 +3162,7 @@ export default function Home() {
           "immediate"
         );
       } catch (err) {
+        activeSendStartedAtRef.current.delete(id);
         setOnline(false);
         await commitMessages(
           (prev) =>
@@ -3599,6 +3639,7 @@ export default function Home() {
         "debounced"
       );
 
+      activeSendStartedAtRef.current.set(message.id, Date.now());
       try {
         let targetToSend = message;
         if (
@@ -3611,17 +3652,25 @@ export default function Home() {
             throw new Error("Original photo file unavailable");
           }
           const compressed = await compressImageForEncryption(pendingFile);
+          // Fresh mediaId guarantees no late duplicate upload can overwrite with a mismatched IV
           const attachment = await uploadEncryptedImage(
             activeSecret.code,
             compressed.bytes,
             compressed.mime,
             compressed.width,
             compressed.height,
-            Boolean(message.media.viewOnce),
-            message.media.mediaId
+            Boolean(message.media.viewOnce)
           );
+          const prevPreview = mediaUrlCacheRef.current.get(message.media.mediaId);
+          if (prevPreview && !attachment.viewOnce) {
+            cacheMediaUrl(attachment.mediaId, prevPreview);
+          }
           targetToSend = { ...message, media: attachment };
-          pendingUploadFilesRef.current.delete(message.id);
+          await commitMessages((prev) =>
+            prev.map((m) =>
+              m.id === message.id ? { ...m, media: attachment } : m
+            )
+          );
         } else if (
           message.msgType === "video" &&
           message.media &&
@@ -3640,14 +3689,22 @@ export default function Home() {
             message.media.width,
             message.media.height,
             undefined,
-            message.media.mediaId,
+            undefined,
             {
               isRound: message.media.isRound,
               viewOnce: message.media.viewOnce,
             }
           );
+          const prevPreview = mediaUrlCacheRef.current.get(message.media.mediaId);
+          if (prevPreview && !attachment.viewOnce) {
+            cacheMediaUrl(attachment.mediaId, prevPreview);
+          }
           targetToSend = { ...message, media: attachment };
-          pendingUploadFilesRef.current.delete(message.id);
+          await commitMessages((prev) =>
+            prev.map((m) =>
+              m.id === message.id ? { ...m, media: attachment } : m
+            )
+          );
         } else if (
           message.msgType === "file" &&
           message.media &&
@@ -3664,10 +3721,14 @@ export default function Home() {
             pendingFile.type || "application/octet-stream",
             pendingFile.name || message.media.fileName || "shared-file",
             undefined,
-            message.media.mediaId
+            undefined
           );
           targetToSend = { ...message, media: attachment };
-          pendingUploadFilesRef.current.delete(message.id);
+          await commitMessages((prev) =>
+            prev.map((m) =>
+              m.id === message.id ? { ...m, media: attachment } : m
+            )
+          );
         } else if (
           message.msgType === "audio" &&
           message.media &&
@@ -3685,7 +3746,11 @@ export default function Home() {
             pendingAudio.viewOnce
           );
           targetToSend = { ...message, media: attachment };
-          pendingUploadAudioRef.current.delete(message.id);
+          await commitMessages((prev) =>
+            prev.map((m) =>
+              m.id === message.id ? { ...m, media: attachment } : m
+            )
+          );
         }
 
         const row = await buildEncryptedMessageRow(
@@ -3693,13 +3758,16 @@ export default function Home() {
           targetToSend,
           activeProfile.nickname
         );
-        void broadcastEncryptedRow(row);
         await sendEncryptedMessage(
           activeSecret.code,
           targetToSend,
           activeProfile.nickname,
           row
         );
+        void broadcastEncryptedRow(row);
+        activeSendStartedAtRef.current.delete(message.id);
+        pendingUploadFilesRef.current.delete(message.id);
+        pendingUploadAudioRef.current.delete(message.id);
         autoRetryCountRef.current.delete(message.id);
         setOnline(true);
         await commitMessages(
@@ -3716,6 +3784,7 @@ export default function Home() {
           "immediate"
         );
       } catch {
+        activeSendStartedAtRef.current.delete(message.id);
         setOnline(false);
         await commitMessages(
           (prev) =>
@@ -3729,7 +3798,7 @@ export default function Home() {
         retryingIdsRef.current.delete(message.id);
       }
     },
-    [broadcastEncryptedRow, commitMessages, showTempNotice]
+    [broadcastEncryptedRow, cacheMediaUrl, commitMessages, showTempNotice]
   );
 
   function startCall(callType: "audio" | "video") {

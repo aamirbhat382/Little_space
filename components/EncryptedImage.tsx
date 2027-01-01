@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Image as ImageIcon, ImageOff, Loader2 } from "lucide-react";
+import { Image as ImageIcon, ImageOff, Loader2, RefreshCw } from "lucide-react";
 import { downloadEncryptedImage } from "@/lib/transport";
 import type { MediaAttachment } from "@/lib/types";
 
@@ -30,12 +30,20 @@ export function EncryptedImage({
 }: EncryptedImageProps) {
   const [url, setUrl] = useState<string | null>(cachedUrl || null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (cachedUrl) {
       setUrl(cachedUrl);
+      setFailed(false);
       return;
     }
+    // Wait until upload finishes and attachment.iv is populated instead of failing with empty iv
+    if (!attachment.iv) {
+      setFailed(false);
+      return;
+    }
+
     let cancelled = false;
     setFailed(false);
 
@@ -52,20 +60,36 @@ export function EncryptedImage({
     return () => {
       cancelled = true;
     };
-  }, [attachment, cachedUrl, code, deleteAfterLocalSave, onCacheUrl]);
+  }, [attachment, cachedUrl, code, deleteAfterLocalSave, onCacheUrl, attempt]);
 
   if (failed) {
     return (
-      <div
-        className={`flex flex-col items-center justify-center gap-1.5 rounded-xl text-xs ${
+      <button
+        type="button"
+        onClick={() => {
+          setFailed(false);
+          setUrl(null);
+          setAttempt((n) => n + 1);
+        }}
+        className={`ls-press flex flex-col items-center justify-center gap-1.5 rounded-xl text-xs transition ${
           square ? "aspect-square w-full" : "h-40 w-56"
         } ${
-          dark ? "bg-black/25 text-[#aaa79e]" : "bg-black/5 text-[#898477]"
+          dark
+            ? "bg-black/25 text-[#c8c4ba] hover:bg-black/35"
+            : "bg-black/5 text-[#6e695c] hover:bg-black/10"
         }`}
+        aria-label="Retry loading image"
       >
         <ImageOff size={20} />
-        {!square && <span>Image unavailable</span>}
-      </div>
+        {!square && (
+          <>
+            <span className="font-medium">Photo couldn&apos;t load</span>
+            <span className="inline-flex items-center gap-1 text-[11px] opacity-80">
+              <RefreshCw size={11} /> Tap to retry
+            </span>
+          </>
+        )}
+      </button>
     );
   }
 

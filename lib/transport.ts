@@ -1019,26 +1019,36 @@ export async function uploadEncryptedImage(
   const { roomId, authToken } = await roomCredentials(code);
   const mediaId = presetMediaId || crypto.randomUUID();
   const { iv, encrypted } = await encryptBytes(code, plainBytes);
-  if (!viewOnce) {
-    await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
+  if (encrypted.byteLength === 0 || encrypted.byteLength > 4 * 1024 * 1024) {
+    throw new Error("Photo is too large to send — try a smaller photo.");
   }
   const body = new Uint8Array(encrypted.byteLength);
   body.set(encrypted);
 
-  const response = await fetchWithRetry("/api/media", {
-    method: "POST",
-    headers: {
-      "x-room-id": roomId,
-      Authorization: `Bearer ${authToken}`,
-      "x-media-id": mediaId,
-      "Content-Type": "application/octet-stream",
+  const response = await fetchWithRetry(
+    "/api/media",
+    {
+      method: "POST",
+      headers: {
+        "x-room-id": roomId,
+        Authorization: `Bearer ${authToken}`,
+        "x-media-id": mediaId,
+        "Content-Type": "application/octet-stream",
+      },
+      body: body.buffer,
     },
-    body: body.buffer,
-  });
+    2,
+    30000
+  );
 
   if (!response.ok) {
     const errBody = await response.json().catch(() => null);
     throw new Error(errBody?.error || "Could not upload image");
+  }
+
+  // Only cache locally after upload succeeds so retries stay clean
+  if (!viewOnce) {
+    await saveEncryptedMediaLocal(mediaId, encrypted).catch(() => undefined);
   }
 
   return {
@@ -1065,16 +1075,21 @@ export async function uploadEncryptedAudio(
   const body = new Uint8Array(encrypted.byteLength);
   body.set(encrypted);
 
-  const response = await fetchWithRetry("/api/media", {
-    method: "POST",
-    headers: {
-      "x-room-id": roomId,
-      Authorization: `Bearer ${authToken}`,
-      "x-media-id": mediaId,
-      "Content-Type": "application/octet-stream",
+  const response = await fetchWithRetry(
+    "/api/media",
+    {
+      method: "POST",
+      headers: {
+        "x-room-id": roomId,
+        Authorization: `Bearer ${authToken}`,
+        "x-media-id": mediaId,
+        "Content-Type": "application/octet-stream",
+      },
+      body: body.buffer,
     },
-    body: body.buffer,
-  });
+    2,
+    25000
+  );
 
   if (!response.ok) {
     const errBody = await response.json().catch(() => null);
@@ -1268,12 +1283,64 @@ export async function deleteAttachmentMediaOnServer(
   await Promise.all(ids.map((id) => deleteMediaOnServer(code, id)));
 }
 
+async function fetchMediaBytesWithRetry(
+  roomId: string,
+  authToken: string,
+  mediaId: string,
+  retries = 3
+): Promise<Uint8Array> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(
+        `/api/media?mediaId=${encodeURIComponent(mediaId)}`,
+        {
+          headers: {
+            "x-room-id": roomId,
+            Authorization: `Bearer ${authToken}`,
+          },
+          cache: attempt > 0 ? "no-store" : "default",
+          signal: controller.signal,
+        }
+      );
+      if (response.ok) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength > 0) return bytes;
+        lastError = new Error("Empty media response");
+      } else if (
+        response.status === 404 ||
+        response.status >= 500 ||
+        response.status === 429
+      ) {
+        // 404 can briefly happen if Realtime beat the storage commit; retry with backoff
+        lastError = new Error(`Could not load media (${response.status})`);
+      } else {
+        throw new Error(`Could not load media (${response.status})`);
+      }
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (attempt < retries) {
+      await sleep(550 * Math.pow(2, attempt));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Could not load media");
+}
+
 export async function downloadEncryptedMediaUrl(
   code: string,
   attachment: MediaAttachment,
-  deleteAfterLocalSave = false,
+  _deleteAfterLocalSave = false,
   onProgress?: (percent: number) => void
 ): Promise<string> {
+  if (!attachment.iv) {
+    throw new Error("Media is still uploading");
+  }
+
   const chunkIds = attachment.chunkIds?.length
     ? attachment.chunkIds
     : [attachment.mediaId];
@@ -1289,37 +1356,27 @@ export async function downloadEncryptedMediaUrl(
     const civ = chunkIvs[i] || attachment.iv;
     const localEncrypted = await loadEncryptedMediaLocal(cid).catch(() => null);
 
-    let encrypted: Uint8Array;
-    if (localEncrypted) {
-      encrypted = localEncrypted;
-    } else {
-      const response = await fetch(
-        `/api/media?mediaId=${encodeURIComponent(cid)}`,
-        {
-          headers: {
-            "x-room-id": roomId,
-            Authorization: `Bearer ${authToken}`,
-          },
-        }
-      );
-      if (!response.ok) {
-        throw new Error("Could not load media");
-      }
-      encrypted = new Uint8Array(await response.arrayBuffer());
-
-      let savedLocally = false;
+    let plain: Uint8Array | null = null;
+    if (localEncrypted && localEncrypted.byteLength > 0) {
       try {
-        await saveEncryptedMediaLocal(cid, encrypted);
-        savedLocally = true;
+        plain = await decryptBytes(code, civ, localEncrypted);
       } catch {
-        savedLocally = false;
-      }
-      if (savedLocally && deleteAfterLocalSave) {
-        void deleteMediaOnServer(code, cid);
+        // Cached local bytes are stale/corrupt; re-download fresh from server below
+        plain = null;
       }
     }
 
-    const plain = await decryptBytes(code, civ, encrypted);
+    if (!plain) {
+      const encrypted = await fetchMediaBytesWithRetry(roomId, authToken, cid);
+      plain = await decryptBytes(code, civ, encrypted);
+      if (plain.byteLength === 0) {
+        throw new Error("Media file is empty");
+      }
+      // Cache locally ONLY after decryption succeeded — never delete regular shared media on server
+      // so both phones, Gallery, Lightbox, and cache clears never trigger permanent 404s.
+      await saveEncryptedMediaLocal(cid, encrypted).catch(() => undefined);
+    }
+
     const copy = new Uint8Array(plain.byteLength);
     copy.set(plain);
     plainParts.push(copy.buffer);
